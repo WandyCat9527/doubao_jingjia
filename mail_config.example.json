@@ -1,0 +1,11 @@
+{
+  "smtp_host": "smtp.qq.com",
+  "smtp_port": 465,
+  "use_ssl": true,
+  "starttls": false,
+  "username": "你的发件邮箱",
+  "password": "邮箱SMTP授权码（不是登录密码）",
+  "from_name": "竞价系统",
+  "to": ["收件邮箱1", "收件邮箱2"],
+  "subject_prefix": "【竞价系统】"
+}

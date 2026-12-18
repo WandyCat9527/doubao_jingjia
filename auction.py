@@ -1,0 +1,818 @@
+# -*- coding: utf-8 -*-
+"""
+竞价执行模块 —— 当日 09:19~09:26 运行（分时采样）
+用法：
+  python3 auction.py sample --stage 0920   # 09:20:00 采第一档
+  python3 auction.py sample --stage 0924   # 09:24:00 采第二档
+  python3 auction.py sample --stage 092430 # 09:24:30 采第三档
+  python3 auction.py collect               # 09:25:03 抓指数/开盘价/涨停池等终态
+  python3 auction.py report                # 汇总生成竞价结论报告
+
+采样文件：data/prep/auction_samples_<日期>.json
+数据源优先级：同花顺竞价快照（语义明确、字段最全）→ 腾讯（交叉校验 + 快速兜底）
+→ 新浪（仅补缺，强制 2.5 秒超时、1 次重试，防止被限频时白等 18 秒）。
+每只股票都记录来源与校验结果；取不到或不一致写"未核实"，不编造。
+
+时间约束：集合竞价可操作窗口只有 09:20~09:25 共 5 分钟，
+本模块每个档位的取数预算为 6 秒（超预算即接受已有数据并标记，绝不硬等）。
+"""
+import os
+import re
+import sys
+import json
+import time
+import argparse
+import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from common import datasource as ds
+from common import ths_source as ths
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PREP_DIR = os.path.join(HERE, 'data', 'prep')
+REPORT_DIR = os.path.join(HERE, 'data', 'reports')
+
+STAGE_TIME = {'0920': '09:20:00', '0924': '09:24:00', '092430': '09:24:30'}
+STAGE_DEADLINE = {'0920': '09:20:30', '0924': '09:24:30', '092430': '09:25:00'}
+STAGE_BUDGET = 6.0        # 每档取数预算（秒），5 分钟窗口内三档共用
+SINA_TIMEOUT = 2.5        # 新浪兜底的硬超时
+SINA_RETRIES = 1
+
+
+def today_str():
+    return datetime.date.today().strftime('%Y-%m-%d')
+
+
+def prep_path(date_str):
+    # 预备文件以 for_date = 今日 命名
+    return os.path.join(PREP_DIR, 'next_auction_prep_%s.json' % date_str)
+
+
+def sample_path(date_str):
+    return os.path.join(PREP_DIR, 'auction_samples_%s.json' % date_str)
+
+
+def load_prep(date_str):
+    fp = prep_path(date_str)
+    if not os.path.exists(fp):
+        raise FileNotFoundError('预备文件不存在：%s（请先运行收盘复盘 bash run.sh review <复盘日>）' % fp)
+    return json.load(open(fp, encoding='utf-8'))
+
+
+def all_codes(prep):
+    codes, names = [], {}
+    for g in prep['groups']:
+        for s in g['stocks']:
+            ths = s.get('thscode') or ds.to_thscode(s['code'])
+            codes.append(ths)
+            names[ths] = s['name']
+    return list(dict.fromkeys(codes)), names
+
+
+def in_auction_window(dt=None):
+    """是否处于集合竞价窗口（09:15~09:25:59）。窗外采样的指示价不是竞价轨迹，按规则作废。"""
+    dt = dt or datetime.datetime.now()
+    return dt.hour == 9 and 15 <= dt.minute <= 25
+
+
+def do_sample(date_str, stage):
+    """采一档竞价指示价+匹配量。
+
+    时间预算优先：同一档位内按 同花顺 → 腾讯 → 新浪 的顺序取数；同花顺有价即以同花顺为准，
+    每个环节都受秒级预算约束，超预算立即接受已有结果并标记，
+    因为 09:20~09:25 只有 5 分钟，等不起。
+    """
+    prep = load_prep(date_str)
+    codes, names = all_codes(prep)
+    now = datetime.datetime.now()
+    if not in_auction_window(now):
+        print('[警告] 当前 %s 不在集合竞价窗口(09:15~09:25)，本档采样只作留档、'
+              '按规则不会被用于竞价上跳判定' % now.strftime('%H:%M:%S'))
+
+    t_start = time.perf_counter()
+    ths_map = {}
+    ths_ms = None
+    if ths.has_key():
+        raw = ths.auction_snapshot(codes, stage='live')
+        ths_ms = (time.perf_counter() - t_start) * 1000
+        if raw:
+            ths_map = raw
+        else:
+            print('  [同花顺] 取数失败：%s' % (ths.last_error() or '未知'))
+
+    def _ths_of(code):
+        return ths_map.get(ths.to_ths_code(code)) or {}
+
+    # 腾讯暂停取数（2026-12-18 用户决定）：只给同花顺缺价的代码做兜底，不再全量拉取做旁证
+    tencent = {}
+    ten_ms = 0
+    need_tc = [c for c in codes if not _ths_of(c).get('auction_price')]
+    if need_tc:
+        t0 = time.perf_counter()
+        tencent = ds.tencent_quotes(need_tc)
+        ten_ms = (time.perf_counter() - t0) * 1000
+
+    # 只有两源都缺的代码才去打新浪，且必须还在预算内
+    pending = [c for c in codes if not (_ths_of(c).get('auction_price')
+                                        or (tencent.get(ds.to_market_code(c)) or {}).get('price') or 0)]
+    spent = time.perf_counter() - t_start
+    sina = {}
+    sina_used = False
+    if pending and spent < STAGE_BUDGET:
+        sina = ds.sina_quotes(pending, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+        sina_used = True
+
+    snap = {
+        'stage': stage,
+        'scheduled_time': STAGE_TIME.get(stage, ''),
+        'deadline': STAGE_DEADLINE.get(stage, ''),
+        'actual_time': now.strftime('%Y-%m-%d %H:%M:%S'),
+        'data': {},
+    }
+    counts = {'同花顺': 0, '腾讯(兜底)': 0, '新浪(补缺)': 0, '未核实': 0, '同花顺(差异提示)': 0}
+    conflict_names = []
+    for code in codes:
+        mc = ds.to_market_code(code)
+        h = _ths_of(code)
+        t = tencent.get(mc) if isinstance(tencent, dict) else None
+        s = sina.get(mc) if isinstance(sina, dict) else None
+
+        h_price = h.get('auction_price') or 0
+        h_prev = h.get('pre_close_price') or 0
+        t_price = (t or {}).get('price') or 0
+        t_prev = (t or {}).get('prev_close') or 0
+        s_price = (s or {}).get('price') or 0
+        s_prev = (s or {}).get('prev_close') or 0
+
+        src, price, prev, matched = '未核实', None, None, None
+        extra = {}
+        cross = None
+
+        if h_price and h_prev:
+            price, prev, src = h_price, h_prev, '同花顺'
+            matched = h.get('auction_volume')
+            extra = {
+                'unmatched_volume': h.get('auction_unmatched'),
+                'volume_ratio': h.get('auction_volume_ratio'),
+                'turnover_pct': h.get('auction_turnover_pct'),
+                'yesterday_ratio_pct': h.get('auction_yesterday_ratio_pct'),
+            }
+            # 与腾讯交叉校验：只做旁证记录，不改取值——竞价环节价格一律以同花顺为准
+            # 只在竞价窗口内校验——收盘后腾讯的 price 是收盘价，跟竞价价本来就不是一个东西
+            if t_price and in_auction_window(now) and t_price != t_prev:
+                diff = abs(price - t_price) / price * 100
+                cross = {'source': '腾讯', 'price': t_price, 'diff_pct': round(diff, 2)}
+                if diff > 2.0:
+                    cross['conflict'] = True
+                    counts['同花顺(差异提示)'] = counts.get('同花顺(差异提示)', 0) + 1
+                    conflict_names.append(names[code])
+        elif t_price and t_prev:
+            price, prev, src = t_price, t_prev, '腾讯(兜底)'
+            matched = t.get('volume')
+            if s_price:
+                cross = {'source': '新浪', 'price': s_price,
+                         'diff_pct': round(abs(price - s_price) / price * 100, 2)}
+        elif s_price and s_prev:
+            price, prev, src = s_price, s_prev, '新浪(补缺)'
+            matched = s.get('volume')
+
+        ind_pct = h.get('auction_pct') if src == '同花顺' and h.get('auction_pct') is not None \
+            else (round((price / prev - 1) * 100, 2) if price and prev else None)
+
+        counts[src] = counts.get(src, 0) + 1
+        snap['data'][code] = {
+            'name': names[code], 'source': src,
+            'indicative_price': price, 'indicative_pct': ind_pct,
+            'matched_volume': matched, 'prev_close': prev,
+            'cross_check': cross, **extra,
+        }
+
+    snap['elapsed_sec'] = round(time.perf_counter() - t_start, 2)
+    snap['source_counts'] = counts
+    snap['modules'] = {
+        'ths_ms': round(ths_ms) if ths_ms is not None else None,
+        'tencent_ms': round(ten_ms) if ten_ms else None,
+        'sina_called': sina_used,
+        'sina_codes': len(pending) if sina_used else 0,
+        'budget_sec': STAGE_BUDGET,
+        'over_budget': snap['elapsed_sec'] > STAGE_BUDGET,
+    }
+
+    sp = sample_path(date_str)
+    if os.path.exists(sp):
+        allsnap = json.load(open(sp, encoding='utf-8'))
+    else:
+        allsnap = {'date': date_str, 'stages': {}}
+    allsnap['stages'][stage] = snap
+    json.dump(allsnap, open(sp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+
+    print('[%s档] 采样完成：%d/%d 只有效，耗时 %.2fs（预算 %.0fs），时间 %s' % (
+        stage, len(codes) - counts['未核实'], len(codes),
+        snap['elapsed_sec'], STAGE_BUDGET, snap['actual_time']))
+    print('        来源分布：%s' % {k: v for k, v in counts.items() if v})
+    if conflict_names:
+        print('        [旁证] %d 只同花顺与腾讯价差超 2%%（%s），按同花顺口径取价，仅记录不降级' % (
+            len(conflict_names), '、'.join(conflict_names[:5])))
+
+
+def one_word_assist(ths, stock_name, group, lu_items, sina_open, limit_pct):
+    """
+    一字助攻判定（文档口径）：
+      - 同板块、身位低于龙头的小弟，竞价顶一字涨停即算
+      - 首板/2板/3板都算；龙头自身不算；同高度梯队/卡位不算
+      - 一字打开后回封质量打折另注
+    返回 (是否一字, 板级描述) 或 None
+    """
+    mc = ds.to_market_code(ths)
+    o = sina_open.get(mc, {})
+    op = o.get('open') or 0
+    prev = o.get('prev_close') or 0
+    if not op or not prev:
+        return None
+    limit_price = round(prev * (1 + limit_pct / 100.0), 2)
+    is_one_word = abs(op - limit_price) < 0.02 and op >= prev  # 开盘即涨停价
+    if not is_one_word:
+        return None
+    # 身位：用预备文件里的连板数判断，≤龙头-1
+    prior_lbc = 0
+    for g_src in [group]:
+        for s in g_src.get('stocks', []):
+            if s.get('name') == stock_name:
+                prior_lbc = s.get('prior_state', {}).get('连板数', 0) or 0
+    board_desc = ('%d板' % (prior_lbc + 1)) if prior_lbc > 0 else '首板'
+    return True, board_desc
+
+
+def do_collect(date_str):
+    """09:25:03 抓终态：指数、观察股开盘价、涨停/炸板/跌停池。"""
+    prep = load_prep(date_str)
+    codes, names = all_codes(prep)
+    # 指数
+    idx_codes = list(prep['indices'].values())
+    idx_q = ds.sina_quotes(idx_codes, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+    idx_out = {}
+    for name, code in prep['indices'].items():
+        q = idx_q.get(ds.to_market_code(code)) if isinstance(idx_q, dict) else None
+        # 注意：限频时新浪会返回 open=0 的空壳，不能拿 0 去算涨跌幅（会得到 -100%）。
+        if q and isinstance(q, dict) and q.get('prev_close') and q.get('open'):
+            idx_out[name] = {
+                'open': q['open'], 'prev_close': q['prev_close'],
+                'open_pct': round((q['open'] / q['prev_close'] - 1) * 100, 2),
+            }
+        else:
+            idx_out[name] = {'open': None, 'open_pct': None, '_note': '未核实'}
+    # 新浪缺（限频/空壳）时用腾讯补，避免指数整段"未核实"或算出 -100%
+    miss = [n for n, v in idx_out.items() if v.get('open') is None]
+    if miss:
+        tq0 = ds.tencent_quotes([prep['indices'][n] for n in miss])
+        for n in miss:
+            q = tq0.get(ds.to_market_code(prep['indices'][n])) if isinstance(tq0, dict) else None
+            if q and isinstance(q, dict) and q.get('open') and q.get('prev_close'):
+                idx_out[n] = {
+                    'open': q['open'], 'prev_close': q['prev_close'],
+                    'open_pct': round((q['open'] / q['prev_close'] - 1) * 100, 2),
+                    '_src': '腾讯',
+                }
+    # 个股开盘价：同花顺优先（日K当日 open 为定版；日K未写入时回落 final 快照 auction_price 并标"未定版"），
+    # 新浪 / 腾讯只做校验与兜底——竞价环节所有价格一律以同花顺为准。
+    # 实测教训：09:25:07 时 final 快照的 auction_price 与真实开盘价可能不一致
+    # （12-17 有 10/37 只不符，比如维宏股份 final 给 54.02、真实开盘 55.10），
+    # 所以 auction_price 只能当参考，不能当定版依据。
+    sina = ds.sina_quotes(codes, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+
+    ths_opens = {}
+    if ths.has_key():
+        def _grab(codes_):
+            for code_ in codes_:
+                try:
+                    k = ths.daily_kline(ths.to_ths_code(code_), date_str, date_str)
+                except Exception:
+                    k = None
+                if k:
+                    op = (k[0] or {}).get('open')
+                    if op:
+                        ths_opens[code_] = float(op)
+        _grab(codes)
+        # 同花顺日K偶发限频/超时：缺的再补一轮，仍缺才回落新浪/腾讯
+        still = [c for c in codes if c not in ths_opens]
+        if still:
+            time.sleep(1.5)
+            _grab(still)
+
+    # 同花顺终态快照：补前收（新浪 403/限频时不能没有基准）并给开盘价兜底
+    h_prev_map, h_open_fb = {}, {}
+    if ths.has_key():
+        final_snap = ths.auction_snapshot(codes, stage='final') or {}
+        for code_ in codes:
+            v = final_snap.get(ths.to_ths_code(code_)) or {}
+            pc = v.get('pre_close_price')
+            if pc:
+                h_prev_map[code_] = float(pc)
+            op_fb = v.get('auction_price') or v.get('open_price')
+            if op_fb:
+                h_open_fb[code_] = float(op_fb)
+    provisional = False
+    if h_open_fb:
+        for code_ in codes:
+            if code_ not in ths_opens and code_ in h_open_fb:
+                ths_opens[code_] = h_open_fb[code_]
+                provisional = True
+
+    # 腾讯暂停取数（2026-12-18 用户决定）：只给同花顺与新浪都缺数的代码兜底
+    tencent = {}
+    need_tc = [c for c in codes if c not in ths_opens
+               and not ((sina.get(ds.to_market_code(c)) or {}).get('open') or 0)]
+    if need_tc:
+        tencent = ds.tencent_quotes(need_tc)
+
+    open_out = {}
+    open_check = {'checked': 0, 'match': 0, 'mismatch': [],
+                  'source': '同花顺 auction/snapshot final（未定版）' if provisional else '同花顺 daily_kline open',
+                  'provisional': provisional}
+    for code_ in codes:
+        mc = ds.to_market_code(code_)
+        q = sina.get(mc) if isinstance(sina, dict) else None
+        t = tencent.get(mc) if isinstance(tencent, dict) else None
+        s_open = (q or {}).get('open') or 0
+        s_prev = (q or {}).get('prev_close') or 0
+        t_open = (t or {}).get('open') or 0
+        t_prev = (t or {}).get('prev_close') or 0
+        h_open = ths_opens.get(code_) or 0
+
+        if h_open:
+            op, prev, src = h_open, (s_prev or t_prev or h_prev_map.get(code_) or 0), '同花顺'
+            extra = {'price': (q or {}).get('price') or (t or {}).get('price'),
+                     'amount': (q or {}).get('amount'), 'time': (q or {}).get('time')}
+        elif s_open and s_prev:
+            op, prev, src = s_open, s_prev, '新浪(兜底)'
+            extra = {'price': (q or {}).get('price'), 'amount': (q or {}).get('amount'),
+                     'time': (q or {}).get('time')}
+        elif t_open and t_prev:
+            op, prev, src = t_open, t_prev, '腾讯(兜底)'
+            extra = {'price': (t or {}).get('price'), 'amount': None,
+                     'time': (t or {}).get('time')}
+        else:
+            open_out[code_] = {'name': names[code_], 'open': None, 'open_pct': None, '_note': '未核实'}
+            continue
+
+        open_out[code_] = {
+            'name': names[code_], 'open': op, 'prev_close': prev,
+            'open_pct': round((op / prev - 1) * 100, 2) if prev else None,
+            '_src': src, **extra,
+        }
+        # 以同花顺为基准，用新浪/腾讯做旁证（只记录差异，不改取值）
+        if h_open and (s_open or t_open):
+            w_val, w_src = (s_open, '新浪') if s_open else (t_open, '腾讯')
+            open_check['checked'] += 1
+            if abs(w_val - h_open) < 0.005:
+                open_check['match'] += 1
+            elif len(open_check['mismatch']) < 10:
+                open_check['mismatch'].append({
+                    'name': names[code_], 'ths': h_open, 'src': w_src, 'price': w_val})
+
+    # 三大池（用今日日期）
+    ymd = date_str.replace('-', '')
+    lu, lu_total, e1 = ds.em_limit_up(ymd)
+    lb, lb_total, e2 = ds.em_limit_break(ymd)
+    ld, ld_total, e3 = ds.em_limit_down(ymd)
+    # 竞价涨停：首次封板<=09:25:05（fbt 是 HHMMSS 整数）
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92505]
+    auction_ld = [x for x in ld if x.get('code')]  # 跌停池，结合开盘价判一字在报告里做
+    coll = {
+        'date': date_str,
+        'captured_at': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+        'indices': idx_out,
+        'opens': open_out,
+        'open_check': open_check,
+        'auction_limit_up': auction_lu,
+        'auction_limit_up_total': len(auction_lu),
+        'limit_up_total': lu_total,
+        'limit_break_total': lb_total,
+        'limit_down_total': ld_total,
+        'limit_down': auction_ld,
+        '_errors': [x for x in (e1, e2, e3) if x],
+    }
+    # 复盘外竞价异动扫描（全市场现抓、剔除复盘名单、按知识规则标注）
+    try:
+        coll['offlist'] = scan_offlist(prep, coll)
+    except Exception as e:
+        coll['offlist'] = {'scanned': 0, 'items': [], 'note': '复盘外扫描失败: %s' % e}
+    # 概念板块层扫描（与观察单比对，标注新方向/板块级备选）
+    try:
+        coll['boards'] = scan_boards(prep, coll, coll.get('auction_limit_up'))
+    except Exception as e:
+        coll['boards'] = {'ok': False, 'note': '板块扫描失败: %s' % e}
+    cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
+    json.dump(coll, open(cp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    print('[终态抓取] %s' % coll['captured_at'])
+    print('  指数:', {k: v['open_pct'] for k, v in idx_out.items()})
+    print('  竞价涨停 %d 只 / 全日涨停 %s / 炸板 %s / 跌停 %s' % (
+        len(auction_lu), lu_total, lb_total, ld_total))
+    off = coll.get('offlist') or {}
+    print('  复盘外竞价异动: 全市场扫描 %s 只，筛出 %d 只' % (
+        off.get('scanned'), len(off.get('items') or [])))
+    nds = off.get('new_dirs') or []
+    if nds:
+        print('  复盘外新方向候选：%s' % '；'.join(
+            '%s %d只（最高%s %.2f%%）' % (d['industry'], d['cnt'], d['leader'], d['max_pct'])
+            for d in nds))
+    bd = coll.get('boards') or {}
+    if bd.get('ok'):
+        print('  概念板块榜(东财)：%s' % '；'.join(
+            '%s 涨停%d只(最高%d板)%s' % (x['name'], x['lu_cnt'], x['max_lbc'],
+                                       '·观察单外' if x['new_direction'] else '')
+            for x in (bd.get('top') or [])[:4]))
+    if open_check['checked']:
+        print('  开盘价核对(同花顺为基准): 核对 %d 只，与新浪/腾讯一致 %d 只%s' % (
+            open_check['checked'], open_check['match'],
+            '，不一致 %d 只' % len(open_check['mismatch']) if open_check['mismatch'] else ''))
+    if coll['_errors']:
+        print('  [警告]', coll['_errors'])
+    return coll
+
+
+def _limit_pct_for(code, name):
+    """按板块/ST 推涨停幅度：ST 5%，创业/科创 20%，北交 30%，其余 10%。"""
+    if name and 'ST' in str(name).upper():
+        return 5
+    if str(code).startswith(('300', '301', '688', '689')):
+        return 20
+    if str(code).startswith(('8', '4', '920')):
+        return 30
+    return 10
+
+
+def _yesterday_pool(date_str):
+    """昨日东财涨停/炸板池（知识判断用）：code → {name, lbc, state, hybk}"""
+    ymd = date_str.replace('-', '')
+    out = {}
+    lu, _, _ = ds.em_limit_up(ymd)
+    for x in lu:
+        out[str(x.get('code'))] = {'name': x.get('name'), 'lbc': int(x.get('lbc') or 1),
+                                   'state': '涨停', 'hybk': x.get('hybk')}
+    lb, _, _ = ds.em_limit_break(ymd)
+    for x in lb:
+        c = str(x.get('code'))
+        if c not in out:
+            out[c] = {'name': x.get('name'), 'lbc': 0, 'state': '炸板', 'hybk': x.get('hybk')}
+    return out
+
+
+def scan_offlist(prep, coll, top_n=12):
+    """复盘名单之外·竞价异动扫描（按学到的知识规则判定，不写死任何个股）。
+
+    规则（数据全部当日现抓）：
+      - 全市场实时快照现抓；剔除 prep（昨日复盘名单）已列的个股
+      - 竞价强度入选：开盘即涨停（一字）或 开盘涨幅≥5%
+      - 知识标注：竞价一字（抢筹）/ 断板后高开·弱转强候选 / 昨日连板→今日高开 / 竞价高开
+      - 所属板块：命中昨日复盘主线概念→标注概念名；否则记"复盘外新方向"
+      - 新方向聚合：同行业≥2只且含竞价一字或≥5%高开→列为"复盘外新方向候选"（只观察、不给买点）
+      - 噪声过滤：ST/*ST、首日新股(N开头)、北交所(920开头)一律剔除
+    """
+    in_prep = set()
+    for g in prep.get('groups', []):
+        for s in g.get('stocks', []):
+            in_prep.add(s.get('thscode') or ds.to_thscode(s.get('code')))
+    concepts = [g.get('sector') for g in prep.get('groups', [])]
+    try:
+        from review_engine import hybk_to_concept
+    except Exception:
+        hybk_to_concept = lambda h: None
+
+    snap = ds.all_market_snapshot()
+    if isinstance(snap, dict):
+        return {'scanned': 0, 'items': [], 'note': '全市场快照抓取失败: %s' % snap.get('_error')}
+    # 09:25:05 刚撮合完时，快照里可能还有大量个股 open=0（尚未回填开盘价），
+    # 这会把真正的竞价强票误杀在"高开≥5%"门槛外；缺口过大就等 3 秒重抓一次。
+    blank = sum(1 for r in snap if not (r.get('open') or 0))
+    if snap and blank > len(snap) * 0.05:
+        time.sleep(3)
+        snap2 = ds.all_market_snapshot()
+        if isinstance(snap2, list) and len(snap2) >= len(snap) * 0.8:
+            snap = snap2
+
+    ystate = _yesterday_pool(prep.get('based_on_review_date') or '')
+    # 今日涨停池的 hybk（行业）可补全被扫到的当日涨停股行业
+    today_lu, _, _ = ds.em_limit_up(coll.get('date', '').replace('-', ''))
+    today_hybk = {str(x.get('code')): x.get('hybk') for x in today_lu}
+    items = []
+    seen = set()
+    for r in snap:
+        code = r['code']
+        if code in seen:
+            continue
+        seen.add(code)
+        ths = ds.to_thscode(code)
+        if ths in in_prep:
+            continue
+        nm = (r['name'] or '').upper()
+        if 'ST' in nm or nm.startswith('N') or code.startswith('920') or nm.startswith('C'):
+            continue  # ST / 首日新股 / 北交所：不参与竞价方向判断
+        lp = _limit_pct_for(code, r['name'])
+        limit_price = round(r['prev_close'] * (1 + lp / 100.0), 2)
+        is_yideng = abs(r['open'] - limit_price) < 0.02
+        if not is_yideng and r['open_pct'] < 5:
+            continue
+        y = ystate.get(code)
+        if is_yideng:
+            label, rank = '竞价一字（涨停开盘·抢筹）', 3
+        elif y and y['state'] == '炸板':
+            label, rank = '断板后高开·弱转强候选', 2
+        elif y and y['state'] == '涨停':
+            label, rank = '昨日%d板→今日高开' % y['lbc'], 2
+        else:
+            label, rank = '竞价高开', 1
+        hybk = today_hybk.get(code) or (y.get('hybk') if y else None)
+        cpt = hybk_to_concept(hybk) if hybk else None
+        in_main = bool(cpt and cpt in concepts)
+        if y and y['state'] == '涨停':
+            y_text = '昨日%d板' % y['lbc']
+        elif y and y['state'] == '炸板':
+            y_text = '昨日炸板'
+        else:
+            y_text = ''
+        items.append({
+            'name': r['name'], 'code': code, 'ths': ths,
+            'open': r['open'], 'prev_close': r['prev_close'],
+            'open_pct': r['open_pct'], 'is_yideng': is_yideng,
+            'label': label, 'y_text': y_text,
+            'concept': cpt if in_main else '',
+            'industry': (hybk or ''),
+            'new_direction': (not in_main),
+            '_rank': (rank, r['open_pct']),
+        })
+    # 行业/概念补全：行情快照不带行业字段，缺的统一向东财批量查（含概念标签）
+    for it in items:
+        it['_blob'] = it.get('industry') or ''
+    for attempt in range(2):
+        lack = [it['code'] for it in items if not it.get('industry')]
+        if not lack:
+            break
+        info = ds.em_industries(lack) or {}
+        for it in items:
+            v = info.get(it['code']) or {}
+            if v.get('industry'):
+                it['industry'] = v['industry']
+                it['_blob'] = '%s,%s' % (v['industry'], v.get('concepts') or '')
+            elif it.get('_blob') == '':
+                it['_blob'] = v.get('concepts') or ''
+        if attempt == 0 and len(info) < len(lack):
+            time.sleep(1)
+    # 主线判定兜底：行业没映射到概念名时，用复盘板块名拆词去匹配行业+概念标签
+    sector_tokens = []
+    for c in concepts:
+        for t in re.split(r'[/、]', c or ''):
+            if t:
+                sector_tokens.append((t, c))
+    for it in items:
+        if it.get('concept'):
+            continue
+        blob = it.get('_blob') or (it.get('industry') or '')
+        for t, sec in sector_tokens:
+            if t and t in blob:
+                it['concept'] = sec
+                it['new_direction'] = False
+                break
+    items.sort(key=lambda x: (-x['_rank'][0], -x['_rank'][1]))
+    # 新方向聚合（用完整入选集合，不限于展示条数）
+    THEME_MERGE = {'生物制品': '医药生物', '化学制药': '医药生物', '医疗服务': '医药生物',
+                   '中药': '医药生物', '医疗器械': '医药生物'}
+    dirs = {}
+    for it in items:
+        key = THEME_MERGE.get(it.get('industry') or '', it.get('industry') or '')
+        if not key:
+            continue
+        d = dirs.setdefault(key, {'industry': key, 'names': [], 'cnt': 0, 'raw_industries': [],
+                                  'yideng': 0, 'max_pct': 0.0, 'leader': '',
+                                  'in_main': bool(it.get('concept'))})
+        d['cnt'] += 1
+        d['names'].append(it['name'])
+        raw = it.get('industry') or ''
+        if raw and raw != key and raw not in d['raw_industries']:
+            d['raw_industries'].append(raw)
+        d['yideng'] += 1 if it.get('is_yideng') else 0
+        pct = it.get('open_pct') or 0
+        if pct > d['max_pct']:
+            d['max_pct'], d['leader'] = pct, it['name']
+        d['in_main'] = d['in_main'] or bool(it.get('concept'))
+    new_dirs = [d for d in dirs.values()
+                if d['cnt'] >= 2 and (d['yideng'] >= 1 or d['max_pct'] >= 5.0)]
+    new_dirs.sort(key=lambda d: (-d['yideng'], -d['max_pct'], -d['cnt']))
+    for d in new_dirs:
+        d['max_pct'] = round(d['max_pct'], 2)
+    items = items[:top_n]
+    for it in items:
+        it.pop('_rank', None)
+        it.pop('_blob', None)
+    return {'scanned': len(snap), 'items': items, 'new_dirs': new_dirs,
+            'note': '全市场实时快照剔除昨日复盘名单与ST/新股/北交所，筛选竞价一字或开盘涨幅≥5%；'
+                    '同行业≥2只且含一字/≥5%高开的聚合为复盘外新方向候选'}
+
+
+def scan_boards(prep, coll, lu_items=None, top_pct=10):
+    """东财概念板块层扫描（竞价口径）：板块涨幅榜 + 涨停家数榜，与观察单板块比对。
+
+    涨停家数用"涨停股 → 所属板块"反查累计（比逐板块抓成分股省 1~2 个数量级），
+    板块涨幅取东财板块列表。观察单外且上榜的标"新方向"；涨停≥2只且有≥2板的标"梯队齐·进备选"。
+    只做描述与线索，不给买点。
+    """
+    boards = ds.em_boards('concept')
+    if not boards:
+        return {'ok': False, 'note': '东财概念板块列表抓取失败'}
+    by_code = {b['code']: b for b in boards}
+    concept_codes = set(by_code)  # 只认东财"概念板块"清单里的板块，行业/地区/属性分组一律不算
+    junk = ('昨日', '连板', '打板', '破净', '次新', '预增', '预亏', '预警', '亏损', '摘帽',
+            '融资', '融券', '转融', '股通', 'MSCI', '标普', '富时', '重仓', '举牌',
+            '减持', '增持', '回购', '股权', '质押', '定增', '转债', '基金', '社保', 'QFII',
+            '沪深300', '上证', '深证', '深成', '中证', '同花顺', 'ST板块',
+            '多板', '热股', '标准普尔', '涨停', '活跃', '风口', '新高', '新低', '破',
+            '题材', '人气', '超跌', '反弹', '强势', '弱势', '换手')
+
+    def _clean(nm):
+        return bool(nm) and not nm.endswith('板块') and not any(k in nm for k in junk)
+
+    lu_items = lu_items if lu_items is not None else (coll.get('auction_limit_up') or [])
+    cnt, max_lbc, names = {}, {}, {}
+    for x in lu_items:
+        code = re.sub(r'\D', '', str(x.get('code')))
+        lbc = int(x.get('lbc') or 1)
+        for bk in ds.em_stock_boards(code) or []:
+            bk_code, nm = bk.get('code') or '', bk.get('name') or ''
+            if bk_code not in concept_codes or not _clean(nm):
+                continue
+            cnt[nm] = cnt.get(nm, 0) + 1
+            max_lbc[nm] = max(max_lbc.get(nm, 0), lbc)
+            names.setdefault(nm, []).append(x.get('name'))
+
+    # 观察单板块比对：板块名与复盘板块名互相包含即视为同一方向
+    tokens = []
+    for g in prep.get('groups', []):
+        sec = g.get('sector') or ''
+        tokens.append(sec)
+        for t in re.split(r'[/、]', sec):
+            if len(t) >= 2:
+                tokens.append(t)
+
+    def _in_watch(nm):
+        return any((t and (t in nm or nm in t)) for t in tokens)
+
+    # 榜单A：涨停家数榜
+    name_to_code = {b['name']: b['code'] for b in boards}
+    rank_cnt = []
+    for nm, c in sorted(cnt.items(), key=lambda kv: (-kv[1], -(by_code.get(name_to_code.get(kv[0]), {}).get('pct') or -99))):
+        b = by_code.get(name_to_code.get(nm)) or {}
+        rank_cnt.append({'name': nm, 'code': b.get('code'), 'pct': b.get('pct'),
+                         'lu_cnt': c, 'max_lbc': max_lbc.get(nm, 0),
+                         'stocks': names.get(nm, [])[:5],
+                         'in_watch': _in_watch(nm), 'new_direction': not _in_watch(nm),
+                         'pool_ready': c >= 2 and max_lbc.get(nm, 0) >= 2})
+    # 榜单B：板块涨幅榜（剔属性类，取前列）
+    rank_pct = []
+    for b in [x for x in boards if _clean(x['name']) and x.get('pct') is not None][:top_pct]:
+        nm = b['name']
+        rank_pct.append({'name': nm, 'code': b['code'], 'pct': b['pct'],
+                         'lu_cnt': cnt.get(nm, 0), 'max_lbc': max_lbc.get(nm, 0),
+                         'leader': b.get('leader'), 'in_watch': _in_watch(nm),
+                         'new_direction': not _in_watch(nm),
+                         'pool_ready': cnt.get(nm, 0) >= 2 and max_lbc.get(nm, 0) >= 2})
+    return {
+        'ok': True,
+        'lu_checked': len(lu_items),
+        'by_lu': rank_cnt[:8], 'by_pct': rank_pct[:8],
+        'new': [r['name'] for r in rank_cnt if r['new_direction']][:6]
+               + [r['name'] for r in rank_pct if r['new_direction'] and r['lu_cnt'] == 0][:4],
+        'pool': [{'name': r['name'], 'lu_cnt': r['lu_cnt'], 'max_lbc': r['max_lbc'],
+                  'stocks': r.get('stocks'), 'in_watch': r['in_watch']}
+                 for r in rank_cnt if r['pool_ready']][:5],
+        'note': '东财概念板块：涨幅榜取板块列表前列；涨停家数榜用涨停股所属板块反查累计',
+    }
+
+
+def calc_jump(samples, ths, open_pct):
+    """末段上跳点数 = 开盘涨幅 - 最后一档(092430)指示价涨幅。
+
+    仅当最后一档采样真实发生在竞价窗口(<=09:25)时才有效；
+    盘中采样(actual_time 晚于 09:25)作废，返回未核实，绝不编造竞价轨迹。
+    """
+    st = samples.get('stages', {}).get('092430', {})
+    d = st.get('data', {}).get(ths, {})
+    actual = st.get('actual_time', '')
+    in_window = False
+    try:
+        t = actual.split(' ')[1]
+        hh, mm = int(t.split(':')[0]), int(t.split(':')[1])
+        in_window = (hh == 9 and mm <= 25)
+    except Exception:
+        in_window = False
+    last_pct = d.get('indicative_pct')
+    if not in_window or last_pct is None or open_pct is None:
+        return None, '未核实'
+    return round(open_pct - last_pct, 2), d.get('source', '新浪')
+
+
+def do_backfill(date_str):
+    """历史回填终态层（用于补历史基础数据，不能替代实时采集）。
+
+    可取：个股/指数开盘价（新浪日K当日 bar，开盘价 9:25 固定）、当日涨停/炸板/跌停池（东财历史）。
+    不可取：9:20/9:24/9:24:30 三档竞价指示价轨迹（实时瞬时数据，事后无法获取），
+            因此末段上跳点数恒为未核实，报告相应结论会标注。
+    """
+    prep = load_prep(date_str)
+    codes, names = all_codes(prep)
+
+    def bar_of(code, datalen=80):
+        bars = ds.sina_kline(code, datalen=datalen)
+        if not isinstance(bars, list):
+            return None, None, (bars or {}).get('_error') or '日K获取失败'
+        idx = next((i for i, b in enumerate(bars) if b.get('date') == date_str), None)
+        if idx is None:
+            return None, None, '日K缺少当日bar（非交易日或数据未收录）'
+        if idx == 0:
+            return None, None, '日K缺少前一交易日bar'
+        return bars[idx], bars[idx - 1], None
+
+    idx_out, errs = {}, []
+    for name, code in prep['indices'].items():
+        cur, prev, err = bar_of(code)
+        if cur and prev and prev.get('close'):
+            idx_out[name] = {
+                'open': cur['open'], 'prev_close': prev['close'],
+                'open_pct': round((cur['open'] / prev['close'] - 1) * 100, 2),
+                '_src': '新浪日K',
+            }
+        else:
+            idx_out[name] = {'open': None, 'open_pct': None, '_note': '未核实'}
+            if err:
+                errs.append('%s: %s' % (name, err))
+
+    open_out = {}
+    for ths in codes:
+        cur, prev, err = bar_of(ths)
+        if cur and prev and prev.get('close'):
+            open_out[ths] = {
+                'name': names[ths], 'open': cur['open'], 'prev_close': prev['close'],
+                'open_pct': round((cur['open'] / prev['close'] - 1) * 100, 2),
+                'price': cur['close'], 'amount': None, 'time': '日K',
+                '_src': '新浪日K',
+            }
+        else:
+            open_out[ths] = {'name': names[ths], 'open': None, 'open_pct': None, '_note': '未核实'}
+
+    ymd = date_str.replace('-', '')
+    lu, lu_total, e1 = ds.em_limit_up(ymd)
+    lb, lb_total, e2 = ds.em_limit_break(ymd)
+    ld, ld_total, e3 = ds.em_limit_down(ymd)
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92505]
+    coll = {
+        'date': date_str,
+        'captured_at': '%s 收盘后回填' % date_str,
+        'indices': idx_out,
+        'opens': open_out,
+        'auction_limit_up': auction_lu,
+        'auction_limit_up_total': len(auction_lu),
+        'limit_up_total': lu_total,
+        'limit_break_total': lb_total,
+        'limit_down_total': ld_total,
+        'limit_down': [x for x in ld if x.get('code')],
+        'offlist': {'scanned': 0, 'items': [], 'note': '历史回填未做全市场竞价异动扫描（需实时快照）'},
+        '_errors': [x for x in (e1, e2, e3) if x],
+        '_backfill': True,
+        '_note': '历史回填：开盘价/指数取新浪日K当日bar，涨停池取东财历史池；'
+                 '三档竞价指示价轨迹无法回溯，末段上跳恒为未核实。',
+    }
+    # 概念板块层扫描（与观察单比对，标注新方向/板块级备选）
+    try:
+        coll['boards'] = scan_boards(prep, coll, coll.get('auction_limit_up'))
+    except Exception as e:
+        coll['boards'] = {'ok': False, 'note': '板块扫描失败: %s' % e}
+    cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
+    json.dump(coll, open(cp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    ok_open = sum(1 for v in open_out.values() if v.get('open'))
+    print('[回填] %s 指数 %s' % (date_str, {k: v['open_pct'] for k, v in idx_out.items()}))
+    print('  个股开盘价 %d/%d 核实；涨停 %s / 炸板 %s / 跌停 %s；竞价封板 %d' % (
+        ok_open, len(codes), lu_total, lb_total, ld_total, len(auction_lu)))
+    if errs or coll['_errors']:
+        print('  [警告]', errs[:3], coll['_errors'])
+    return coll
+
+
+def main():
+    ap = argparse.ArgumentParser(description='竞价执行：三档采样 / 终态抓取 / 历史回填 / 报告')
+    ap.add_argument('action', choices=['sample', 'collect', 'backfill', 'report'])
+    ap.add_argument('--stage', choices=['0920', '0924', '092430'], help='sample 档位')
+    ap.add_argument('--date', default=today_str(), help='竞价日期 YYYY-MM-DD')
+    args = ap.parse_args()
+    if args.action == 'sample':
+        if not args.stage:
+            ap.error('sample 需要 --stage')
+        do_sample(args.date, args.stage)
+    elif args.action == 'collect':
+        do_collect(args.date)
+    elif args.action == 'backfill':
+        do_backfill(args.date)
+    else:
+        print('请用 report.py 生成报告')
+
+
+if __name__ == '__main__':
+    main()

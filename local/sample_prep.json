@@ -1,0 +1,25 @@
+{
+  "for_date": "2026-12-21",
+  "based_on_review_date": "2026-12-18",
+  "emotion": "示例",
+  "mainline": "示例",
+  "echelons": [],
+  "indices": [],
+  "groups": [
+    {
+      "title": "示例板块",
+      "sector": "示例",
+      "stocks": [
+        {
+          "name": "示例股",
+          "code": "000001",
+          "limit_pct": 10,
+          "prior_close": 10.0,
+          "prior_state": "示例",
+          "expectation": "示例"
+        }
+      ]
+    }
+  ],
+  "overnight_notes": []
+}

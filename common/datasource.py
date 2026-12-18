@@ -1,0 +1,689 @@
+# -*- coding: utf-8 -*-
+"""
+统一数据源模块 —— A股竞价系统
+封装四类数据源，全部为正式口径（同花顺Financial-API仅并行实测，不进正式结论）：
+  1. 新浪批量行情  hq.sinajs.cn        指数/个股开盘价、昨收、买一卖一、成交额
+  2. 腾讯批量行情  qt.gtimg.cn         竞价指示价、匹配量（新浪回退）
+  3. 腾讯历史K线   web.ifzq.gtimg.cn   5日涨幅、天量、连板历史
+  4. 东方财富池    push2ex.eastmoney.com 涨停/炸板/跌停池（封板时间/连板数/行业）
+
+设计原则：
+  - 全部走 HTTP，带 GBK→UTF-8 转码与浏览器头
+  - 每个接口带重试（退避），失败返回空结构并记录 error，绝不编造数据
+  - 代码格式统一：内部用 thscode 风格 600519.SH / 000001.SZ；接口按需转换
+"""
+import os
+import re
+import json
+import datetime
+import time
+import urllib.request
+import urllib.parse
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
+SINA_REFERER = "https://finance.sina.com.cn"
+
+# ============ 代码工具 ============
+
+# 指数代码白名单：这些代码带前缀时必须保留前缀（000001=上证指数，非平安银行）
+_INDEX_CODES = {
+    ('sh', '000001'), ('sz', '399001'), ('sz', '399006'),
+    ('sz', '399005'), ('sh', '000300'), ('sh', '000688'),
+    ('sh', '000016'), ('sh', '000905'), ('sz', '399300'),
+}
+
+def to_market_code(code):
+    """'600519.SH' / '600519' / 'sz000001' -> 'sh600519'/'sz000001'/'bj8xxxxx'
+    指数（sh000001/sz399001/sz399006等）保留其原始前缀。"""
+    s = str(code).strip().lower()
+    prefix = None
+    m = re.match(r'^(sh|sz|bj)', s)
+    if m:
+        prefix = m.group(1)
+    c = re.sub(r'\.(sh|sz|bj)$', '', s)
+    c = re.sub(r'^(sh|sz|bj)', '', c)
+    c = re.sub(r'\D', '', c)
+    if not c:
+        return ''
+    # 指数：以明确前缀或已知指数代码识别，保留前缀
+    if (prefix, c) in _INDEX_CODES:
+        return prefix + c
+    if prefix:
+        return prefix + c
+    if c.startswith(('60', '68', '9', '5')):
+        return 'sh' + c
+    if c.startswith(('00', '30', '20', '1')):
+        return 'sz' + c
+    if c.startswith(('8', '4')):
+        return 'bj' + c
+    return 'sh' + c
+
+def to_thscode(code):
+    """'600519' / 'sh600519' -> '600519.SH'"""
+    mc = to_market_code(code)
+    if not mc:
+        return ''
+    p, num = mc[:2], mc[2:]
+    return '%s.%s' % (num, p.upper())
+
+def is_index(code):
+    c = re.sub(r'\D', '', str(code))
+    return c in ('000001', '399001', '399006', '399005', '000300', '000688')
+
+# ============ HTTP 基础 ============
+
+def _http_get(url, headers=None, encoding='utf-8', retries=3, timeout=15):
+    hdr = {'User-Agent': UA}
+    if headers:
+        hdr.update(headers)
+    last = None
+    for i in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=hdr)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+            try:
+                return raw.decode(encoding)
+            except UnicodeDecodeError:
+                return raw.decode('gb18030', errors='replace')
+        except Exception as e:
+            last = e
+            time.sleep(0.4 * (i + 1))
+    return {'_error': str(last)}
+
+# ============ 1. 新浪批量行情 ============
+
+def sina_quotes(codes, timeout=None, retries=None):
+    """
+    新浪批量行情。codes: 代码列表（支持指数与个股）。
+    返回 {market_code: {...}}，字段：
+      name, open, prev_close, price, high, low, bid1, ask1,
+      volume, amount, date, time
+    个股 volume=股, 指数 volume=手；amount=元。
+
+    timeout/retries: 竞价窗口用（默认沿用 _http_get 的 15 秒 / 3 次）。
+      新浪被限频时单次要挂 5 秒才返回 403，3 次重试就是 18 秒，
+      竞价 09:24:30 档离硬截止只剩 30 秒，传 timeout=2.5, retries=1 可把最坏压到 3 秒内。
+    """
+    if isinstance(codes, str):
+        codes = [codes]
+    mcodes = [to_market_code(c) for c in codes]
+    mcodes = [c for c in mcodes if c]
+    kw = {}
+    if timeout is not None:
+        kw['timeout'] = timeout
+    if retries is not None:
+        kw['retries'] = retries
+    result = {}
+    # 分批，避免 URL 过长
+    for i in range(0, len(mcodes), 60):
+        batch = mcodes[i:i + 60]
+        url = 'https://hq.sinajs.cn/list=' + ','.join(batch)
+        txt = _http_get(url, headers={'Referer': SINA_REFERER}, encoding='gb18030', **kw)
+        if isinstance(txt, dict):
+            result['_error'] = txt.get('_error')
+            continue
+        for line in txt.split('\n'):
+            m = re.match(r'var hq_str_(\w+)="(.*)";', line.strip())
+            if not m:
+                continue
+            mc, vals = m.group(1), m.group(2).split(',')
+            if len(vals) < 6:
+                continue
+            try:
+                result[mc] = {
+                    'name': vals[0],
+                    'open': float(vals[1]) if vals[1] else 0.0,
+                    'prev_close': float(vals[2]) if vals[2] else 0.0,
+                    'price': float(vals[3]) if vals[3] else 0.0,
+                    'high': float(vals[4]) if vals[4] else 0.0,
+                    'low': float(vals[5]) if vals[5] else 0.0,
+                    'bid1': float(vals[6]) if len(vals) > 6 and vals[6] else 0.0,
+                    'ask1': float(vals[7]) if len(vals) > 7 and vals[7] else 0.0,
+                    'volume': float(vals[8]) if len(vals) > 8 and vals[8] else 0.0,
+                    'amount': float(vals[9]) if len(vals) > 9 and vals[9] else 0.0,
+                    'date': vals[30] if len(vals) > 30 else '',
+                    'time': vals[31] if len(vals) > 31 else '',
+                }
+            except (ValueError, IndexError):
+                continue
+    return result
+
+# ============ 2. 腾讯批量行情 ============
+
+def tencent_quotes(codes):
+    """
+    腾讯批量行情（竞价指示价/匹配量，新浪回退）。
+    返回 {market_code: {...}}，字段：
+      name, code, price, prev_close, open, volume(手), time,
+      change, change_pct, high, low, amount(万)
+    """
+    if isinstance(codes, str):
+        codes = [codes]
+    mcodes = [to_market_code(c) for c in codes]
+    mcodes = [c for c in mcodes if c]
+    result = {}
+    for i in range(0, len(mcodes), 60):
+        batch = mcodes[i:i + 60]
+        url = 'https://qt.gtimg.cn/q=' + ','.join(batch)
+        txt = _http_get(url, encoding='gb18030')
+        if isinstance(txt, dict):
+            result['_error'] = txt.get('_error')
+            continue
+        for line in txt.split('\n'):
+            m = re.match(r'v_(\w+)="(.*)";?', line.strip())
+            if not m:
+                continue
+            mc, vals = m.group(1), m.group(2).split('~')
+            if len(vals) < 34:
+                continue
+            try:
+                result[mc] = {
+                    'name': vals[1],
+                    'code': vals[2],
+                    'price': float(vals[3]) if vals[3] else 0.0,
+                    'prev_close': float(vals[4]) if vals[4] else 0.0,
+                    'open': float(vals[5]) if vals[5] else 0.0,
+                    'volume': float(vals[6]) if vals[6] else 0.0,
+                    'time': vals[30] if len(vals) > 30 else '',
+                    'change': float(vals[31]) if len(vals) > 31 and vals[31] else 0.0,
+                    'change_pct': float(vals[32]) if len(vals) > 32 and vals[32] else 0.0,
+                    'high': float(vals[33]) if len(vals) > 33 and vals[33] else 0.0,
+                    'low': float(vals[34]) if len(vals) > 34 and vals[34] else 0.0,
+                }
+            except (ValueError, IndexError):
+                continue
+    return result
+
+# ============ 3. 腾讯历史K线 ============
+
+def tencent_kline(code, count=40):
+    """
+    腾讯日K线（不复权，取原始收盘算涨幅口径与样例一致）。
+    返回 bar 列表：[{date, open, close, high, low, volume(手)}, ...] 升序。
+    """
+    mc = to_market_code(code)
+    url = 'https://web.ifzq.gtimg.cn/appstock/app/kline/kline?param=%s,day,,,%d' % (mc, count)
+    txt = _http_get(url, encoding='utf-8')
+    if isinstance(txt, dict):
+        return {'_error': txt.get('_error')}
+    try:
+        j = json.loads(txt)
+        rows = j['data'][mc]['day']
+        bars = []
+        for r in rows:
+            bars.append({
+                'date': r[0], 'open': float(r[1]), 'close': float(r[2]),
+                'high': float(r[3]), 'low': float(r[4]), 'volume': float(r[5])
+            })
+        return bars
+    except Exception as e:
+        return {'_error': str(e)}
+
+_KLINE_CACHE = {}
+
+
+def sina_kline(code, datalen=40, use_cache=True):
+    """
+    新浪日K（规格文档指定源，不复权）。
+    返回 bar 列表：[{date, open, close, high, low, volume(股)}, ...] 升序。
+    已验证：华新精科 sh603370 12-15收盘36.58 / 5交易日前(12-8)收22.71 = +61.07%，与样例吻合。
+    use_cache=True 时同一进程内相同(code,datalen)只拉一次，避免复盘重复请求；竞价实时行情走 sina_quotes 不受影响。
+    """
+    mc = to_market_code(code)
+    ck = (mc, datalen)
+    if use_cache and ck in _KLINE_CACHE:
+        return _KLINE_CACHE[ck]
+    url = ('https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_=/'
+           'CN_MarketDataService.getKLineData?symbol=' + mc +
+           '&scale=240&ma=no&datalen=' + str(datalen))
+    try:
+        req = urllib.request.Request(url, headers={
+            'Referer': 'https://finance.sina.com.cn', 'User-Agent': 'Mozilla/5.0'})
+        txt = urllib.request.urlopen(req, timeout=20).read().decode('utf-8', 'ignore')
+        m = re.search(r'\((.*)\)', txt, re.S)
+        if not m:
+            return {'_error': '新浪K线返回格式异常'}
+        rows = json.loads(m.group(1))
+        bars = []
+        for r in rows:
+            bars.append({
+                'date': r['day'], 'open': float(r['open']), 'close': float(r['close']),
+                'high': float(r['high']), 'low': float(r['low']),
+                'volume': float(r['volume']) / 100.0,  # 股 → 手，与腾讯K线量纲一致
+            })
+        if use_cache:
+            _KLINE_CACHE[ck] = bars
+        return bars
+    except Exception as e:
+        return {'_error': str(e)}
+
+
+def calc_5day_pct(bars, asof_date=None):
+    """5日涨幅 = 当日收盘 / 5个交易日前收盘 - 1（样例口径，已验证61.07%吻合）。"""
+    if not isinstance(bars, list) or len(bars) < 6:
+        return None
+    if asof_date:
+        idx = next((i for i, b in enumerate(bars) if b['date'] == asof_date), None)
+        if idx is None or idx < 5:
+            return None
+    else:
+        idx = len(bars) - 1
+    cur = bars[idx]['close']
+    prev = bars[idx - 5]['close']
+    return round((cur / prev - 1) * 100, 2) if prev else None
+
+def is_tianliang(bars, asof_date=None, ratio=1.5):
+    """天量判定：当日量 >= 前5日均量 * ratio。"""
+    if not isinstance(bars, list) or len(bars) < 6:
+        return False, None
+    idx = next((i for i, b in enumerate(bars) if b['date'] == asof_date), len(bars) - 1) if asof_date else len(bars) - 1
+    if idx < 5:
+        return False, None
+    vol = bars[idx]['volume']
+    avg5 = sum(b['volume'] for b in bars[idx - 5:idx]) / 5
+    r = (vol / avg5) if avg5 else 0
+    return (r >= ratio), round(r, 2)
+
+# ============ 3.5 全市场快照（竞价端"复盘外"异动扫描） ============
+
+_SINA_HS_A = ('https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/'
+              'Market_Center.getHQNodeData?page=%d&num=%d&sort=changepercent&asc=0&node=hs_a')
+
+def _hs_a_page(p, pagesize):
+    """抓一页新浪 hs_a 快照（含一次重试）。"""
+    url = _SINA_HS_A % (p, pagesize)
+    last = None
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(url, headers={
+                'Referer': SINA_REFERER, 'User-Agent': UA})
+            txt = urllib.request.urlopen(req, timeout=15).read().decode('gb18030', 'ignore')
+            return json.loads(txt) if txt.strip().startswith('[') else []
+        except Exception as e:
+            last = e
+    raise last
+
+
+def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):
+    """全市场 A 股实时快照（新浪行情中心 hs_a 分页接口，并发抓页；56 页 / 5581 只）。
+    返回 [{symbol, code, name, open, prev_close, price, open_pct, change_pct}]。
+    open 为今日开盘价（9:25 集合竞价结束后固定），prev_close 为昨收，
+    用于竞价端扫描"复盘名单之外"的竞价异动（一字/高开）。失败返回 {'_error': ...}。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    results, errors = {}, []
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        futs = {ex.submit(_hs_a_page, p, pagesize): p for p in range(1, max_pages + 1)}
+        for fut, p in futs.items():
+            try:
+                results[p] = fut.result()
+            except Exception as e:
+                errors.append(str(e))
+    # 按页序拼装；遇到连续空页提前截断（并发时可能已越过，顺序处理再截断）
+    out = []
+    for p in range(1, max_pages + 1):
+        rows = results.get(p)
+        if not rows:
+            if p in results:
+                break  # 该页确认返回空，后续页无数据
+            continue  # 该页请求失败，跳过继续看后面的页
+        for r in rows:
+            try:
+                op = float(r.get('open') or 0)
+                pc = float(r.get('settlement') or 0)
+            except Exception:
+                continue
+            if op <= 0 or pc <= 0:
+                continue
+            out.append({
+                'symbol': r.get('symbol'), 'code': str(r.get('code')),
+                'name': r.get('name'), 'open': op, 'prev_close': pc,
+                'price': float(r.get('trade') or 0),
+                'open_pct': round((op / pc - 1) * 100, 2),
+                'change_pct': r.get('changepercent'),
+            })
+    if not out and errors:
+        return {'_error': errors[0]}
+    return out
+
+
+# ============ 4. 东方财富三大池 ============
+
+EM_UT = "7eea3edcaed734bea9cbfc24409ed989"
+EM_BASE = "https://push2ex.eastmoney.com/"
+
+def _em_pool(endpoint, date_str, sort='fbt:asc', pagesize=500):
+    """date_str: 'YYYYMMDD'。返回 (list, total)。失败返回 ([], None, error)。"""
+    url = '%s%s?ut=%s&dpt=wz.ztzt&Pageindex=0&pagesize=%d&sort=%s&date=%s' % (
+        EM_BASE, endpoint, EM_UT, pagesize, urllib.parse.quote(sort), date_str)
+    txt = _http_get(url, encoding='utf-8')
+    if isinstance(txt, dict):
+        return [], None, txt.get('_error')
+    try:
+        j = json.loads(txt)
+        d = j.get('data') or {}
+        pool = d.get('pool') or []
+        items = []
+        for x in pool:
+            items.append({
+                'code': x.get('c'), 'name': x.get('n'),
+                'price': (x.get('p') or 0) / 1000.0,
+                'change_pct': x.get('zdp'),
+                'amount': x.get('amount'),
+                'ltsz': x.get('ltsz'),
+                'turnover': x.get('hs'),
+                'lbc': x.get('lbc'),                    # 连板数
+                'first_seal': x.get('fbt'),              # 首次封板时间 HHMMSS
+                'last_seal': x.get('lbt'),
+                'seal_fund': x.get('fund'),              # 封单额
+                'open_times': x.get('zbc'),              # 炸板次数
+                'hybk': x.get('hybk'),                   # 行业板块
+                'zt_tj': x.get('zttj'),                  # 涨停统计
+            })
+        # 去重：东财池偶尔会返回同一代码两条记录（实测 12-14 涨停池出现杭钢股份重复），
+        # 不去重会让"竞价涨停家数"和报告正文凭空多一只。保留信息更全的那条。
+        seen = {}
+        unique = []
+        for x in items:
+            c = x.get('code')
+            if c and c in seen:
+                old = seen[c]
+                score_new = ((x.get('lbc') or 0), -(x.get('first_seal') or 999999))
+                score_old = ((old.get('lbc') or 0), -(old.get('first_seal') or 999999))
+                if score_new > score_old:
+                    unique[unique.index(old)] = x
+                    seen[c] = x
+                continue
+            if c:
+                seen[c] = x
+            unique.append(x)
+        total = d.get('tc')
+        if len(unique) < len(items):
+            total = len(unique) if total is None else min(total, len(unique))
+        return unique, total, None
+    except Exception as e:
+        return [], None, str(e)
+def em_limit_up(date_str):
+    return _em_pool('getTopicZTPool', date_str)
+
+def em_limit_break(date_str):
+    return _em_pool('getTopicZBPool', date_str)
+
+def em_limit_down(date_str):
+    # 跌停池没有"首封时间(fbt)"字段，用 fbt 排序会返回空 pool（tc 有值但 pool=[]）；
+    # 改用涨跌幅排序 zdp:asc 才能取到条目。
+    return _em_pool('getTopicDTPool', date_str, sort='zdp:asc')
+
+def em_boards(kind='concept', max_pages=8):
+    """东财板块列表（kind='concept' 概念板块 m:90+t:3；'industry' 行业板块 m:90+t:2）。
+
+    返回 [{'code','name','pct','up','down','leader','leader_pct'}…]，按涨幅降序。
+    用于竞价/复盘"板块层"的大局观对照，失败返回 []。
+    """
+    fs = 'm:90+t:3' if kind == 'concept' else 'm:90+t:2'
+    out, pn = [], 1
+    while pn <= max_pages:
+        url = ('https://push2.eastmoney.com/api/qt/clist/get?pn=%d&pz=100&po=1&np=1'
+               '&fltt=2&invt=2&fid=f3&fs=%s&fields=f12,f14,f3,f104,f105,f128,f136,f6,f20' % (pn, fs))
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'},
+                            retries=2, timeout=12)
+            if isinstance(raw, dict):
+                break
+            data = json.loads(raw)
+        except Exception:
+            break
+        diff = ((data or {}).get('data') or {}).get('diff') or []
+        if not diff:
+            break
+        for d in diff:
+            out.append({'code': str(d.get('f12') or ''), 'name': (d.get('f14') or '').strip(),
+                        'pct': d.get('f3'), 'up': d.get('f104'), 'down': d.get('f105'),
+                        'leader': (d.get('f128') or '').strip(),
+                        'leader_pct': d.get('f136'),
+                        'amount': d.get('f6'), 'mcap': d.get('f20')})
+        total = ((data or {}).get('data') or {}).get('total') or 0
+        if len(out) >= total:
+            break
+        pn += 1
+    return out
+
+
+def em_stock_boards(code):
+    """个股所属板块（东财 slist）：[{'code','name','pct'}]，失败返回 []。"""
+    mc = to_market_code(code)
+    if not mc:
+        return []
+    secid = ('1.' if mc.startswith('sh') else '0.') + mc[2:]
+    url = ('https://push2.eastmoney.com/api/qt/slist/get?spt=3&fltt=2&invt=2'
+           '&fields=f12,f13,f14,f3&secid=%s&pn=1&pz=60' % secid)
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'},
+                        retries=2, timeout=10)
+        if isinstance(raw, dict):
+            return []
+        data = json.loads(raw)
+        diff = ((data or {}).get('data') or {}).get('diff') or {}
+        vals = diff.values() if isinstance(diff, dict) else diff
+        return [{'code': str(d.get('f12') or ''), 'name': (d.get('f14') or '').strip(),
+                 'pct': d.get('f3')} for d in vals]
+    except Exception:
+        return []
+
+
+def em_board_members(bk_code, pagesize=300):
+    """某板块的成分股代码列表，失败返回 []。"""
+    url = ('https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=%d&po=1&np=1&fltt=2&invt=2'
+           '&fid=f3&fs=b:%s&fields=f12,f14' % (pagesize, bk_code))
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'},
+                        retries=2, timeout=12)
+        if isinstance(raw, dict):
+            return []
+        data = json.loads(raw)
+        return [str(d.get('f12') or '') for d in
+                (((data or {}).get('data') or {}).get('diff') or [])]
+    except Exception:
+        return []
+
+
+def em_industries(codes):
+    """批量取东财行业与概念标签：{code: {'industry': '半导体', 'concepts': '甲,乙'}}。
+
+    用于给"复盘外竞价异动"补行业（新浪/腾讯行情接口不带行业字段）。
+    失败返回 {}，不阻塞主流程。
+    """
+    cache_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'data', 'cache', 'industry_map.json')
+    try:
+        cache = json.load(open(cache_path, encoding='utf-8'))
+    except Exception:
+        cache = {}
+    out = {}
+    secids = []
+    for c in codes:
+        mc = to_market_code(c)
+        if not mc:
+            continue
+        secids.append(('1.' if mc.startswith('sh') else '0.') + mc[2:])
+    if not secids:
+        return out
+    url = ('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2'
+           '&fields=f12,f14,f100,f103&secids=' + ','.join(secids))
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'},
+                        retries=3, timeout=15)
+        if isinstance(raw, dict):
+            raise RuntimeError(raw.get('_error') or 'http failed')
+        data = json.loads(raw)
+        diff = ((data or {}).get('data') or {}).get('diff') or []
+        for d in diff:
+            code = str(d.get('f12') or '')
+            out[code] = {'industry': (d.get('f100') or '').strip(),
+                         'concepts': (d.get('f103') or '').strip()}
+    except Exception:
+        out = {}
+    # 接口抖动时用本地缓存兜底（行业基本不变），取到的结果同时回写缓存
+    merged = dict(cache)
+    merged.update({k: v for k, v in out.items() if v.get('industry')})
+    for c in codes:
+        k = re.sub(r'\D', '', str(c))
+        if k in merged and k not in out:
+            out[k] = merged[k]
+    if out and len(merged) > len(cache):
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            json.dump(merged, open(cache_path, 'w', encoding='utf-8'),
+                      ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    return out
+
+
+# ============ 自测 ============
+
+if __name__ == '__main__':
+    print('=== 新浪行情 ===')
+    q = sina_quotes(['600519.SH', '000001.SH', '000001.SZ'])
+    for k, v in q.items():
+        if isinstance(v, dict):
+            print(' ', k, v['name'], '开', v['open'], '昨收', v['prev_close'], '现', v['price'], v['date'], v['time'])
+    print('=== 腾讯K线+5日涨幅 ===')
+    bars = tencent_kline('603370.SH', 30)
+    if isinstance(bars, list):
+        print(' K线数', len(bars), '5日涨幅', calc_5day_pct(bars, '2026-12-15'))
+        print(' 天量', is_tianliang(bars, '2026-12-15'))
+    print('=== 东财涨停池 ===')
+    items, total, err = em_limit_up('20261216')
+    print(' 涨停数', total, '取回', len(items), '错误', err)
+
+
+
+def em_lhb(date_str, page_size=60, org=False):
+    """龙虎榜（东财数据中心）。
+
+    org=False → 全席位明细（RPT_DAILYBILLBOARD_DETAILSNEW），返回每只股票的龙虎榜净买额；
+    org=True  → 机构专用统计（RPT_ORGANIZATION_TRADE_DETAILS），只含机构席位。
+    返回 [{'code','name','net','buy','sell','chg','explain'}]，按净买额降序；失败返回 []。
+    """
+    name = 'RPT_ORGANIZATION_TRADE_DETAILS' if org else 'RPT_DAILYBILLBOARD_DETAILSNEW'
+    url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?pageSize=%d&pageNumber=1'
+           '&reportName=%s&columns=ALL&source=WEB&client=WEB'
+           '&sortColumns=TRADE_DATE&sortTypes=-1&filter=%s'
+           % (page_size, name, urllib.parse.quote("(TRADE_DATE='%s')" % date_str)))
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'},
+                        retries=3, timeout=15)
+        if isinstance(raw, dict):
+            return []
+        rows = ((json.loads(raw).get('result') or {}) or {}).get('data') or []
+    except Exception:
+        return []
+    out, seen = [], set()
+    for r in rows:
+        code = str(r.get('SECURITY_CODE') or '').zfill(6)
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        net = r.get('NET_BUY_AMT') if org else r.get('BILLBOARD_NET_AMT')
+        out.append({
+            'code': code, 'name': (r.get('SECURITY_NAME_ABBR') or '').strip(),
+            'net': net,
+            'buy': r.get('SUM_BUY_AMT') if not org else r.get('BUY_AMT'),
+            'sell': r.get('SUM_SELL_AMT') if not org else r.get('SELL_AMT'),
+            'chg': r.get('CHANGE_RATE'),
+            'explain': (r.get('EXPLANATION') or '').strip(),
+        })
+    out.sort(key=lambda x: -(x['net'] or 0))
+    return out
+
+
+def em_notices(codes, since_dt, until_dt, keywords):
+    """东财个股公告（原文标题 + 栏目 + 链接），窗口内、命中关键词才收。codes 为 6 位代码。"""
+    out, seen = [], set()
+    for i in range(0, len(codes), 10):
+        chunk = codes[i:i + 10]
+        url = ('https://np-anotice-stock.eastmoney.com/api/security/ann?sr=-1&page_size=50&page_index=1'
+               '&ann_type=A&client_source=web&stock_list=' + ','.join(chunk))
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0',
+                                                       'Referer': 'https://data.eastmoney.com/'})
+            j = json.loads(urllib.request.urlopen(req, timeout=15).read().decode('utf-8', 'ignore'))
+        except Exception:
+            continue
+        for x in (j.get('data') or {}).get('list') or []:
+            disp = (x.get('display_time') or '')[:19]
+            try:
+                dt = datetime.datetime.strptime(disp, '%Y-%m-%d %H:%M:%S')
+            except Exception:
+                continue
+            if dt < since_dt or dt > until_dt:
+                continue
+            title = x.get('title') or ''
+            cols = ' '.join(c.get('column_name', '') for c in (x.get('columns') or []))
+            if keywords and not any(k in (title + ' ' + cols) for k in keywords):
+                continue
+            code = (x.get('codes') or [{}])[0].get('stock_code') or ''
+            key = (code, x.get('art_code'))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({'code': code, 'title': title, 'column': cols.strip(), 'time': disp,
+                        'link': 'https://data.eastmoney.com/notices/detail/%s/%s.html' % (code, x.get('art_code'))})
+    out.sort(key=lambda x: x['time'], reverse=True)
+    return out
+
+
+def em_main_business(code):
+    """东财 F10 核心题材：经营范围 + 主营业务要点，供「催化 vs 主营兑现」核验。"""
+    c6 = code.replace('.SH', '').replace('.SZ', '')
+    if len(c6) != 6:
+        return {'_error': '代码格式不支持: %s' % code}
+    suffix = 'SH' if (code.endswith('.SH') or c6[0] == '6' or c6[:3] in ('688', '689')) else 'SZ'
+    url = ('https://emweb.securities.eastmoney.com/PC_HSF10/CoreConception/PageAjax?code=%s.%s'
+           % (c6, suffix))
+    j, err = None, ''
+    for _ in range(2):
+        try:
+            req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0',
+                                                       'Referer': 'https://emweb.securities.eastmoney.com/'})
+            j = json.loads(urllib.request.urlopen(req, timeout=15).read().decode('utf-8', 'ignore'))
+            break
+        except Exception as e:
+            err = str(e)
+            time.sleep(0.6)
+    if j is None:
+        return {'_error': err or '取数失败'}
+    boards = [x.get('BOARD_NAME') for x in (j.get('ssbk') or [])][:6]
+    scope, main = '', []
+    for x in (j.get('hxtc') or []):
+        if x.get('KEY_CLASSIF') == '经营范围' and not scope:
+            scope = x.get('MAINPOINT_CONTENT') or ''
+        elif x.get('KEY_CLASSIF') == '主营业务':
+            main.append({'kw': x.get('KEYWORD'), 'text': (x.get('MAINPOINT_CONTENT') or '')[:160]})
+    return {'boards': boards, 'scope': scope[:300], 'main': main[:6]}
+
+
+def abnormal_window(code, date_str, bars=None):
+    """异动期起止日：近端连续3个交易日累计涨幅是否达阈值（主板20%/创业科创30%），自算并标口径。"""
+    bars = bars if isinstance(bars, list) else sina_kline(code, 30)
+    if not isinstance(bars, list) or len(bars) < 8:
+        return {'ok': False, 'note': '日K不足，异动期未核实'}
+    i = next((k for k, x in enumerate(bars) if x['date'] == date_str), None)
+    if i is None or i < 3:
+        return {'ok': False, 'note': '当日不在日K内，异动期未核实'}
+    thr = 30.0 if code[:3] in ('300', '301', '688', '689') else 20.0
+    hit = None
+    for end in range(i, max(i - 8, 2), -1):
+        base = bars[end - 3]['close']
+        if not base:
+            continue
+        cum = (bars[end]['close'] / base - 1) * 100
+        if cum >= thr:
+            hit = {'start': bars[end - 3]['date'], 'end': bars[end]['date'],
+                   'cum_pct': round(cum, 2), 'threshold': thr}
+            break
+    return {'ok': True, 'hit': bool(hit), 'window': hit,
+            'note': '按日K连续3个交易日累计涨幅自算，阈值主板20%%/创业板与科创板30%%'}

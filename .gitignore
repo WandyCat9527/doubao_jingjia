@@ -1,0 +1,15 @@
+# 本地邮箱密钥（切勿提交）
+mail_config.json
+# 本地环境变量/第三方数据源密钥（切勿提交）
+.env
+.env.local
+# 运行产生的数据（复盘/竞价/采样/终态/预备文件）
+data/
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+# 备份
+backup_*/
+*.zip

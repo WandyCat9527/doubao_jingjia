@@ -842,7 +842,54 @@ def em_limit_down(date_str):
     # 改用涨跌幅排序 zdp:asc 才能取到条目。
     return _em_pool('getTopicDTPool', date_str, sort='zdp:asc')
 
-def em_boards(kind='concept', max_pages=8, allow_fallback=True):
+_DC_BOARD_REPORT = {'concept': 'RPT_CONCEPT_FUNDFLOW', 'industry': 'RPT_INDUSTRY_FUNDFLOW'}
+
+
+def em_boards_dc(kind='concept', date_str=None):
+    """东财板块榜·datacenter-web 通道（仍是东财口径，只是换域名，不是跨源顶替）。
+
+    背景：2026-12-19 实测 push2 / 82.push2 / push2delay / 17.push2 / push2his 全 503（网关拦），
+    而 datacenter-web 的 RPT_CONCEPT_FUNDFLOW / RPT_INDUSTRY_FUNDFLOW 正常，字段含
+    BOARD_CODE(BKxxxx，与 push2 的 f12 一致)、BOARD_NAME、CHANGE_RATE（板块涨跌幅，%）。
+    缺 f104/f105 涨跌家数与领涨股，故 up/down/leader 记 None，不猜。
+    返回结构同 em_boards，追加 via='datacenter-web' 便于报告标注通道。
+    """
+    rep = _DC_BOARD_REPORT.get(kind)
+    if not rep:
+        return []
+    if not date_str:
+        try:
+            u0 = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=%s&columns=ALL'
+                  '&pageSize=1&pageNumber=1&sortColumns=TRADE_DATE&sortTypes=-1' % rep)
+            raw0 = _http_get(u0, headers={'Referer': 'https://data.eastmoney.com/'}, retries=2, timeout=12)
+            d0 = json.loads(raw0) if not isinstance(raw0, dict) else {}
+            rows0 = ((d0.get('result') or {}).get('data')) or []
+            date_str = (rows0[0].get('TRADE_DATE') or '')[:10] if rows0 else None
+        except Exception:
+            date_str = None
+    flt = ''
+    if date_str:
+        flt = '&filter=' + urllib.parse.quote("(TRADE_DATE='%s')" % date_str)
+    url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=%s&columns=ALL'
+           '&pageSize=500&pageNumber=1&sortColumns=CHANGE_RATE&sortTypes=-1%s' % (rep, flt))
+    out = []
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'}, retries=2, timeout=15)
+        d = json.loads(raw) if not isinstance(raw, dict) else {}
+    except Exception:
+        return []
+    for x in ((d.get('result') or {}).get('data')) or []:
+        out.append({'code': str(x.get('BOARD_CODE') or ''), 'name': (x.get('BOARD_NAME') or '').strip(),
+                    'pct': x.get('CHANGE_RATE'), 'up': None, 'down': None,
+                    'leader': None, 'leader_pct': None,
+                    'amount': None, 'mcap': None,
+                    'leader_inflow': (x.get('MAX_NETINFLOW_SEC') or '').strip(),
+                    'date': (x.get('TRADE_DATE') or '')[:10],
+                    'source': 'eastmoney', 'via': 'datacenter-web'})
+    return out
+
+
+def em_boards(kind='concept', max_pages=8, allow_fallback=True, date_str=None):
     """东财板块列表（kind='concept' 概念板块 m:90+t:3；'industry' 行业板块 m:90+t:2）。
 
     返回 [{'code','name','pct','up','down','leader','leader_pct'}…]，按涨幅降序。
@@ -875,6 +922,10 @@ def em_boards(kind='concept', max_pages=8, allow_fallback=True):
         if len(out) >= total:
             break
         pn += 1
+    if not out:
+        # 东财同门兜底（2026-12-19）：push2 全域 503，改走 datacenter-web 的板块资金流报表，
+        # 板块代码/名称/涨跌幅仍是东财口径，不算跨源；涨跌家数与领涨股该通道没有，记 None。
+        out = em_boards_dc(kind, date_str)
     if not out and allow_fallback:
         # 兜底：本机 push2.eastmoney.com 被网关拦（503），改用新浪概念/行业板块榜
         # 注：竞价板块扫描按 2026-12-19 对照表"无回退"，调用方传 allow_fallback=False

@@ -14,6 +14,7 @@ from common import sandbox
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
 
 import os
+import time
 import sys
 import json
 import argparse
@@ -68,10 +69,32 @@ def fmt_pct(v, digits=2):
     return ('%+.' + str(digits) + 'f%%') % v if v is not None else '—'
 
 
-def load_inputs(date_str):
+def _read_coll(cp):
+    try:
+        return json.load(open(cp, encoding='utf-8'))
+    except Exception:
+        return None
+
+
+def _wait_scan(cp, wait_sec):
+    """两处扫描是后台补写的：报告先生成，等它最多 wait_sec 秒；
+    等不到就按"未核实"出报告，绝不因为扫描卡住推送。"""
+    coll = _read_coll(cp) or {}
+    if coll.get('scan_status') in ('done', 'failed') or wait_sec <= 0:
+        return coll
+    t_end = time.time() + wait_sec
+    while time.time() < t_end:
+        time.sleep(0.4)
+        cur = _read_coll(cp)
+        if cur and cur.get('scan_status') in ('done', 'failed'):
+            return cur
+    return coll
+
+
+def load_inputs(date_str, scan_wait=20.0):
     prep = load_prep(date_str)
     cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
-    coll = json.load(open(cp, encoding='utf-8')) if os.path.exists(cp) else {}
+    coll = _wait_scan(cp, scan_wait) if os.path.exists(cp) else {}
     sp = sample_path(date_str)
     samples = json.load(open(sp, encoding='utf-8')) if os.path.exists(sp) else {'stages': {}}
     return prep, coll, samples
@@ -491,6 +514,15 @@ def build_report(date_str, prep, coll, samples, verdict=None):
             _tl.get('读预备_ms'), _tl.get('开盘价批量完成_ms') or _tl.get('开盘价完成_ms'), _note))
         L.append('- 判定口径：竞价涨停＝首次封板时间不晚于 **09:25:15**（`fbt ≤ 092515`）；'
                  '三池越早落袋，刚封板的那几只越不容易漏。')
+        _st = coll.get('scan_status')
+        if _st == 'done':
+            L.append('- 扫描补写：复盘外异动＋概念板块层已完成（%s，用时 %s ms），与三池落盘解耦。' % (
+                coll.get('scan_at') or '时刻未记录', coll.get('scan_ms')))
+        elif _st == 'pending':
+            L.append('- 扫描补写：**后台未完成（本次未核实）**——复盘外异动与概念板块层两段留空，'
+                     '三池/指数/开盘价不受影响。')
+        elif _st == 'failed':
+            L.append('- 扫描补写：**失败（未核实）**，原因见 prep/scan_*.log。')
         L.append('')
     idx_desc = []
     for name, v in coll.get('indices', {}).items():
@@ -637,6 +669,9 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     L.append('')
     off = coll.get('offlist') or {}
     off_items = off.get('items') or []
+    if not off:
+        L.append('**复盘外竞价异动扫描：未核实**（后台扫描未回写，本次不判定新方向，不作为遗漏处理）。')
+        L.append('')
     # 复盘外新方向候选（动态视角：不只盯昨日复盘的板块）
     nds = off.get('new_dirs') or []
     if nds:
@@ -683,6 +718,8 @@ def build_report(date_str, prep, coll, samples, verdict=None):
             _codes = [str(x.get('code') or '') for x in (lu_rank + pct_rank)]
             _src = 'sina' if any(c.startswith('gn_') for c in _codes) else 'eastmoney'
         _lab = '东财概念板块' if _src == 'eastmoney' else '新浪板块·东财不可达兜底，非东财口径'
+        if _src == 'eastmoney' and bo.get('via') == 'datacenter-web':
+            _lab += '·datacenter-web 通道'
         if lu_rank:
             segs = []
             for x in lu_rank[:4]:
@@ -707,8 +744,11 @@ def build_report(date_str, prep, coll, samples, verdict=None):
                 for x in pool))
             L.append('')
         L.append('板块层口径：板块扫描只认东财概念榜（来源＝%s）；涨停家数由「当日竞价涨停股→所属板块」反查累计，'
-                 '同一只票可计入多个概念板块，不做加总。%s' % (
-                     _lab, '' if _src == 'eastmoney' else '**本次为兜底源，板块名与家数不可与东财口径混用。**'))
+                 '同一只票可计入多个概念板块，不做加总%s' % (
+                     _lab, ('；本日 push2 被网关拦 503，改走 datacenter-web 同源报表，板块代码 BK 与涨跌幅同口径，'
+                            '该通道无涨跌家数与领涨股，故榜单里领涨股一栏留空。')
+                     if _src == 'eastmoney' and bo.get('via') == 'datacenter-web'
+                     else ('' if _src == 'eastmoney' else '**本次为兜底源，板块名与家数不可与东财口径混用。**')))
         L.append('')
     # 第六章
     L.append(GATE.ask('a5_重点关注', '重点关注',
@@ -843,12 +883,14 @@ def main():
     ap = argparse.ArgumentParser(description='生成竞价结论报告')
     ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'))
     ap.add_argument('--no-email', action='store_true', help='只生成报告不发邮件')
+    ap.add_argument('--scan-wait', type=float, default=20.0,
+                    help='等后台两处扫描补写的秒数，超时则该段写未核实（默认 20）')
     ap.add_argument('--facts-out', help='判据包输出路径')
     ap.add_argument('--verdict-json', help='模型竞价评定 JSON（旧接口，第四章用）')
     ap.add_argument('--verdict', help='模型判定闸门 JSON（判定请求单答案）')
     ap.add_argument('--out', help='输出路径（回测用，避免覆盖正式报告）')
     args = ap.parse_args()
-    prep, coll, samples = load_inputs(args.date)
+    prep, coll, samples = load_inputs(args.date, scan_wait=args.scan_wait)
     if not coll:
         print('错误：缺少终态数据，请先运行 auction.py collect')
         sys.exit(1)

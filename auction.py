@@ -21,6 +21,7 @@ from common import sandbox
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
 
 import os
+import subprocess
 import re
 import sys
 import json
@@ -476,36 +477,17 @@ def do_collect(date_str):
         'timeline': timeline,
         '_errors': _pool_errs,
     }
-    # 复盘外竞价异动扫描（全市场现抓、剔除复盘名单、按知识规则标注）
-    try:
-        coll['offlist'] = scan_offlist(prep, coll)
-    except Exception as e:
-        coll['offlist'] = {'scanned': 0, 'items': [], 'note': '复盘外扫描失败: %s' % e}
-    # 概念板块层扫描（与观察单比对，标注新方向/板块级备选）
-    try:
-        coll['boards'] = scan_boards(prep, coll, coll.get('auction_limit_up'))
-    except Exception as e:
-        coll['boards'] = {'ok': False, 'note': '板块扫描失败: %s' % e}
+    # 两处扫描（复盘外异动、概念板块层）改异步补写（2026-12-19 用户批准）：
+    # 核心三池/指数/开盘价先落盘，扫描交后台子进程写回同一文件，报告读不到就写"未核实"，
+    # 绝不让扫描再拖住 09:25:15 起跑后的落袋与推送。
+    coll['scan_status'] = 'pending'
     cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
-    json.dump(coll, open(cp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
-    print('[终态抓取] %s' % coll['captured_at'])
+    _write_json_atomic(cp, coll)
+    print('[终态抓取] %s（三池/指数/开盘价已落盘）' % coll['captured_at'])
     print('  指数:', {k: v['open_pct'] for k, v in idx_out.items()})
     print('  竞价涨停 %d 只 / 全日涨停 %s / 炸板 %s / 跌停 %s' % (
         len(auction_lu), lu_total, lb_total, ld_total))
-    off = coll.get('offlist') or {}
-    print('  复盘外竞价异动: 全市场扫描 %s 只，筛出 %d 只' % (
-        off.get('scanned'), len(off.get('items') or [])))
-    nds = off.get('new_dirs') or []
-    if nds:
-        print('  复盘外新方向候选：%s' % '；'.join(
-            '%s %d只（最高%s %.2f%%）' % (d['industry'], d['cnt'], d['leader'], d['max_pct'])
-            for d in nds))
-    bd = coll.get('boards') or {}
-    if bd.get('ok'):
-        print('  概念板块榜(东财)：%s' % '；'.join(
-            '%s 涨停%d只(最高%d板)%s' % (x['name'], x['lu_cnt'], x['max_lbc'],
-                                       '·观察单外' if x['new_direction'] else '')
-            for x in (bd.get('top') or [])[:4]))
+    _spawn_scan(date_str)
     if open_check['checked']:
         print('  开盘价核对(同花顺为基准): 核对 %d 只，与新浪/腾讯一致 %d 只%s' % (
             open_check['checked'], open_check['match'],
@@ -513,6 +495,85 @@ def do_collect(date_str):
     if coll['_errors']:
         print('  [警告]', coll['_errors'])
     return coll
+
+
+def _write_json_atomic(path, obj):
+    """先写 .tmp 再 os.replace：读侧不会读到半截 JSON。"""
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _sandbox_args():
+    """把测试参数原样传给子进程，避免后台扫描写进正式 data/prep。"""
+    av = list(sys.argv[1:])
+    keep = []
+    for i, a in enumerate(av):
+        if a in ('--dry-run', '--test'):
+            keep.append(a)
+        elif a == '--test-tag' and i + 1 < len(av):
+            keep += ['--test-tag', av[i + 1]]
+    return keep
+
+
+def _spawn_scan(date_str):
+    """起一个脱离的后台进程做两处扫描，主进程立刻返回，不阻塞落袋与推送。"""
+    log = os.path.join(PREP_DIR, 'scan_%s.log' % date_str)
+    cmd = [sys.executable, os.path.abspath(__file__), 'scan', '--date', date_str] + _sandbox_args()
+    try:
+        with open(log, 'a', encoding='utf-8') as fh:
+            subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                             start_new_session=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        print('  复盘外/板块扫描已转后台补写（不影响上面已落盘的三池与开盘价）')
+    except Exception as e:
+        print('  [警告] 后台扫描启动失败: %s（报告将标未核实）' % e)
+
+
+def do_scan(date_str):
+    """后台补写两处扫描：复盘外竞价异动 + 概念板块层。只补字段，不动已落盘的核心取数。"""
+    cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
+    if not os.path.exists(cp):
+        print('[扫描] 缺少 %s，无法补写' % cp)
+        return
+    coll = json.load(open(cp, encoding='utf-8'))
+    prep = load_prep(date_str)
+    t0 = time.perf_counter()
+    try:
+        coll['offlist'] = scan_offlist(prep, coll)
+    except Exception as e:
+        coll['offlist'] = {'scanned': 0, 'items': [], 'note': '复盘外扫描失败: %s' % e}
+    try:
+        coll['boards'] = scan_boards(prep, coll, coll.get('auction_limit_up'))
+    except Exception as e:
+        coll['boards'] = {'ok': False, 'note': '板块扫描失败: %s' % e}
+    # 重读一次再合并，防止主进程在扫描期间又落过盘（理论上不会，但读-改-写要保守）
+    try:
+        latest = json.load(open(cp, encoding='utf-8'))
+        latest['offlist'] = coll['offlist']
+        latest['boards'] = coll['boards']
+        coll = latest
+    except Exception:
+        pass
+    coll['scan_status'] = 'done'
+    coll['scan_ms'] = round((time.perf_counter() - t0) * 1000)
+    coll['scan_at'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    _write_json_atomic(cp, coll)
+    off = coll.get('offlist') or {}
+    print('[扫描补写] %s 完成，用时 %s ms' % (coll['scan_at'], coll['scan_ms']))
+    print('  复盘外竞价异动: 全市场扫描 %s 只，筛出 %d 只' % (
+        off.get('scanned'), len(off.get('items') or [])))
+    for d in (off.get('new_dirs') or []):
+        print('  新方向候选 %s %d只（最高%s %.2f%%）' % (
+            d['industry'], d['cnt'], d['leader'], d['max_pct']))
+    bd = coll.get('boards') or {}
+    if bd.get('ok'):
+        print('  概念板块榜: %s' % '；'.join(
+            '%s 涨停%d只(最高%d板)%s' % (x['name'], x['lu_cnt'], x['max_lbc'],
+                                      '·观察单外' if x.get('new_direction') else '')
+            for x in (bd.get('top') or [])[:4]))
+    else:
+        print('  板块扫描未成: %s' % (bd.get('note') or '未核实'))
 
 
 def _limit_pct_for(code, name):
@@ -701,10 +762,11 @@ def scan_boards(prep, coll, lu_items=None, top_pct=10):
     只做描述与线索，不给买点。
     """
     # 对照表（2026-12-19）：竞价板块扫描主源＝东财概念板块榜，**无回退**，失败写未核实
-    boards = ds.em_boards('concept', allow_fallback=False)
+    boards = ds.em_boards('concept', allow_fallback=False, date_str=coll.get('date'))
     if not boards:
         return {'ok': False, 'source': 'none', 'note': '东财概念板块列表抓取失败（板块扫描只认东财，不拿别源顶替）'}
     _src = (boards[0].get('source') or 'eastmoney')
+    _via = boards[0].get('via') or 'push2'
     _src_txt = {'eastmoney': '东财概念板块', 'sina': '新浪板块（东财不可达兜底，非东财口径）'}.get(_src, _src)
     by_code = {b['code']: b for b in boards}
     concept_codes = set(by_code)  # 只认东财"概念板块"清单里的板块，行业/地区/属性分组一律不算
@@ -773,8 +835,12 @@ def scan_boards(prep, coll, lu_items=None, top_pct=10):
                   'stocks': r.get('stocks'), 'in_watch': r['in_watch']}
                  for r in rank_cnt if r['pool_ready']][:5],
         'source': _src,
-        'note': '%s：涨幅榜取板块列表前列；涨停家数榜用涨停股所属板块反查累计%s'
-                % (_src_txt, '' if _src == 'eastmoney' else '（兜底源，板块名与家数不可与东财混用）'),
+        'via': _via,
+        'note': '%s%s：涨幅榜取板块列表前列；涨停家数榜用涨停股所属板块反查累计%s'
+                % (_src_txt,
+                   '（datacenter-web 通道：push2 被网关拦 503，改走东财同源报表，板块代码 BK 与涨跌幅同口径；'
+                   '该通道无涨跌家数与领涨股，故留空）' if _via == 'datacenter-web' else '',
+                   '' if _src == 'eastmoney' else '（兜底源，板块名与家数不可与东财混用）'),
     }
 
 
@@ -888,7 +954,7 @@ def do_backfill(date_str):
 
 def main():
     ap = argparse.ArgumentParser(description='竞价执行：三档采样 / 终态抓取 / 历史回填 / 报告')
-    ap.add_argument('action', choices=['sample', 'collect', 'backfill', 'report'])
+    ap.add_argument('action', choices=['sample', 'collect', 'scan', 'backfill', 'report'])
     ap.add_argument('--stage', choices=['0920', '0924', '092430'], help='sample 档位')
     ap.add_argument('--date', default=today_str(), help='竞价日期 YYYY-MM-DD')
     args = ap.parse_args()
@@ -898,6 +964,8 @@ def main():
         do_sample(args.date, args.stage)
     elif args.action == 'collect':
         do_collect(args.date)
+    elif args.action == 'scan':
+        do_scan(args.date)
     elif args.action == 'backfill':
         do_backfill(args.date)
     else:

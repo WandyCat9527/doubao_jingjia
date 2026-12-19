@@ -31,13 +31,32 @@ case "$ACTION" in
   close)
     # 收盘复盘一键（用户 2026-12-19 定版 17:43 跑）：引擎先取数出 analysis/prep，再出报告并发邮件。
     # 为什么定 17:43：龙虎榜 17:00 才全量发布，15:05 跑只能拿到部分榜单（12-18 实测 50/30 条，全量 83/48）。
-    _d="${2:-$(date +%F)}"
-    echo "[close] $(_date_now) 开始 日期=$_d"
-    if ! _gate "$_d" post; then echo "[close] $(_date_now) 非交易日，跳过"; exit 0; fi
-    python3 review_engine.py --date "$_d"
+    # 参数解析：close [日期] [--dry-run|--test] [--test-tag TAG]
+    # 沙箱参数必须原样转发给引擎与报告脚本，否则"以为在试跑、实际在正式跑并发邮件"。
+    shift                                  # 去掉 close 本身，剩下 [日期] [沙箱参数]
+    _d=""; _extra=()
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --test-tag) _extra+=("--test-tag"); if [ $# -ge 2 ]; then _extra+=("$2"); shift; fi;;
+        --dry-run|--test|--no-email) _extra+=("$1");;
+        *) if [ -z "$_d" ]; then _d="$1"; else _extra+=("$1"); fi;;
+      esac
+      shift
+    done
+    _d="${_d:-$(date +%F)}"
+    if printf '%s' "${_extra[*]:-}" | grep -qE -- '--dry-run|--test'; then
+      _sandbox=1; echo "[close] $(_date_now) 沙箱试跑（产物落 data_test/，不发邮件、不归档、不查交易日）"
+    else
+      _sandbox=0
+    fi
+    echo "[close] $(_date_now) 开始 日期=$_d 附加参数=${_extra[*]:-无}"
+    if [ "$_sandbox" = "0" ] && ! _gate "$_d" post; then echo "[close] $(_date_now) 非交易日，跳过"; exit 0; fi
+    python3 review_engine.py --date "$_d" "${_extra[@]}"
     echo "[close] $(_date_now) 引擎完成，出报告"
-    python3 review_report.py --date "$_d"
-    echo "[close] $(_date_now) 报告与邮件完成，开始网盘归档"
+    python3 review_report.py --date "$_d" "${_extra[@]}"
+    echo "[close] $(_date_now) 报告完成"
+    if [ "$_sandbox" = "1" ]; then echo "[close] $(_date_now) 沙箱态：跳过网盘归档"; exit 0; fi
+    echo "[close] $(_date_now) 开始网盘归档"
     # 网盘归档（用户 2026-12-19 定：百度网盘 /jingjia/<M月D日>/，统一打成一个压缩包上传）
     # 缺 rclone/BaiduPCS-Go 则跳过、不影响收盘结果
     set +e

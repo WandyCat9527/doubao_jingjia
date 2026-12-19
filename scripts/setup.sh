@@ -18,7 +18,11 @@ echo "== 目录就绪：data/{prep,reports,cache} logs"
 
 # 3) 配置骨架（不覆盖已有）
 [ -f .env ] || { cp .env.example .env; echo "== 已生成 .env（同花顺 Key 可留空）"; }
-[ -f data/trade_calendar.json ] || { echo "[WARN] 缺 data/trade_calendar.json（休市日历），闸门会退化为只看周末"; }
+if [ ! -f data/trade_calendar.json ] && [ -f data_template/trade_calendar.json ]; then
+  cp data_template/trade_calendar.json data/trade_calendar.json
+  echo "== 已放入休市日历模板 data/trade_calendar.json（holidays 为空，请按交易所公告逐年补录）"
+fi
+[ -f data/trade_calendar.json ] || echo "[WARN] 缺 data/trade_calendar.json（休市日历），闸门会退化为只看周末"
 if [ ! -f mail_config.json ]; then
   cp mail_config.example.json mail_config.json
   echo "== 已生成 mail_config.json —— 请填 SMTP 授权码；不填则所有任务都要带 --no-email"
@@ -42,9 +46,9 @@ fi
 cat <<'EOT'
 
 == 初始化完成。下一步：
-   1) 填 mail_config.json（SMTP 授权码）
-   2) bash scripts/check_env.sh           # 环境自检
-   3) python3 judge.py check review 2026-12-18
-   4) python3 review_report.py --date 2026-12-18 --no-email    # 冒烟出 14 章报告
+   1) 填 mail_config.json（SMTP 授权码）；不填则任务都要带 --no-email
+   2) bash scripts/check_env.sh           # 环境自检（只读，不打印密钥）
+   3) bash scripts/restore_baseline.sh    # 还原 2026-12-18 只读基线到 data/
+   4) bash scripts/smoke_test.sh          # 验收：判定 17/17、章数 14、md5 与基线一致
    5) bash scripts/install_cron.sh        # 只预览 5 条定时；确认后 --apply
 EOT

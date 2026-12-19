@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 EXPECT_MD5="7efd5aa840ebd5e8ab2f2170b4363a8e"
 
+SNAP_BEFORE="$(mktemp)"
+ls -1 data/reports 2>/dev/null | sort > "$SNAP_BEFORE"
+
 echo "== 0. 前置检查"
 [ -f "data/prep/verdict_review_2026-12-18.json" ] || {
   echo "[ERROR] 缺 data/prep 下的 12-18 基线，请先跑：bash scripts/restore_baseline.sh"; exit 1; }
@@ -35,10 +38,15 @@ else
 fi
 
 echo "== 4. 确认没污染正式目录"
-if [ -n "$(find data/reports -newermt '-3 minutes' -name '*.md' 2>/dev/null)" ]; then
-  echo "[ERROR] data/reports 有新文件，沙箱隔离失效"; exit 1
+BEFORE="$SNAP_BEFORE"; AFTER="$(mktemp)"
+ls -1 data/reports 2>/dev/null | sort > "$AFTER"
+if ! diff -q "$BEFORE" "$AFTER" >/dev/null; then
+  echo "[ERROR] data/reports 内容有变化，沙箱隔离失效："
+  diff "$BEFORE" "$AFTER" | sed 's/^/    /'
+  rm -f "$AFTER"; exit 1
 fi
-echo "  [OK] data/reports 无新增"
+rm -f "$AFTER"
+echo "  [OK] data/reports 与跑之前完全一致"
 
 echo
 echo "== 冒烟通过。产出的沙箱报告：$REP"

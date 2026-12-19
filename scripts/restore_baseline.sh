@@ -53,8 +53,11 @@ if [ -f "_起点数据/20261218/next_auction_prep.json" ]; then
 fi
 
 echo "== 3. 交易日历"
-[ -f data/trade_calendar.json ] && echo "  [跳过] data/trade_calendar.json 已存在" \
-  || echo "  [提示] 无 data/trade_calendar.json：闸门只挡周末，节假日需按交易所公告补录"
+if [ -f data/trade_calendar.json ]; then echo "  [跳过] data/trade_calendar.json 已存在"
+elif [ -f data_template/trade_calendar.json ]; then
+  cp data_template/trade_calendar.json data/trade_calendar.json
+  echo "  [还原] 日历模板 → data/trade_calendar.json（holidays 空，需按公告补录）"
+else echo "  [提示] 无日历：闸门只挡周末，节假日需按交易所公告补录"; fi
 
 echo
 echo "== 还原完成。下一步：bash scripts/smoke_test.sh"

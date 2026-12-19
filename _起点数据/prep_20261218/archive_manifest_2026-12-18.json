@@ -1,0 +1,137 @@
+{
+ "date": "2026-12-18",
+ "archive_dir": "jingjia/12月18日",
+ "files": [
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/reports/12月18日收盘复盘.md",
+   "remote": "12月18日收盘复盘.md",
+   "size": 66009
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/reports/12月18日中午复盘.md",
+   "remote": "12月18日中午复盘.md",
+   "size": 6781
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/archive_manifest_2026-12-18.json",
+   "remote": "prep/archive_manifest_2026-12-18.json",
+   "size": 3657
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/auction_picks_2026-12-18.json",
+   "remote": "prep/auction_picks_2026-12-18.json",
+   "size": 3216
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/board_flow_2026-12-18.json",
+   "remote": "prep/board_flow_2026-12-18.json",
+   "size": 475154
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/judge_request_noon_2026-12-18.json",
+   "remote": "prep/judge_request_noon_2026-12-18.json",
+   "size": 3862
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/judge_request_review_2026-12-18.json",
+   "remote": "prep/judge_request_review_2026-12-18.json",
+   "size": 59284
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/new_high_pool_2026-12-18.json",
+   "remote": "prep/new_high_pool_2026-12-18.json",
+   "size": 240062
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/noon_2026-12-18.json",
+   "remote": "prep/noon_2026-12-18.json",
+   "size": 30211
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/pattern_facts_2026-12-18.json",
+   "remote": "prep/pattern_facts_2026-12-18.json",
+   "size": 40730
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/reversal_candidates_2026-12-18.json",
+   "remote": "prep/reversal_candidates_2026-12-18.json",
+   "size": 3827
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/review_analysis_2026-12-18.json",
+   "remote": "prep/review_analysis_2026-12-18.json",
+   "size": 398209
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/review_facts_2026-12-18.json",
+   "remote": "prep/review_facts_2026-12-18.json",
+   "size": 312617
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/verdict_noon_2026-12-18.json",
+   "remote": "prep/verdict_noon_2026-12-18.json",
+   "size": 2079
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/verdict_review_2026-12-18.json",
+   "remote": "prep/verdict_review_2026-12-18.json",
+   "size": 32331
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/board_flow_2026-12-18.md",
+   "remote": "prep/board_flow_2026-12-18.md",
+   "size": 3397
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/judge_request_noon_2026-12-18.md",
+   "remote": "prep/judge_request_noon_2026-12-18.md",
+   "size": 3469
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/judge_request_review_2026-12-18.md",
+   "remote": "prep/judge_request_review_2026-12-18.md",
+   "size": 51794
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/new_high_pool_2026-12-18.md",
+   "remote": "prep/new_high_pool_2026-12-18.md",
+   "size": 106319
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/prep/next_auction_prep_2026-12-21.json",
+   "remote": "prep/next_auction_prep_2026-12-21.json",
+   "size": 27729
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/data/new_high_pool.json",
+   "remote": "new_high_pool.json",
+   "size": 239700
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/_起点数据/20261218/2026-12-18-call-auction-text.md",
+   "remote": "baseline/2026-12-18-call-auction-text.md",
+   "size": 7354
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/_起点数据/20261218/2026-12-18-close-review-formal-text.md",
+   "remote": "baseline/2026-12-18-close-review-formal-text.md",
+   "size": 23437
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/_起点数据/20261218/new_high_pool.json",
+   "remote": "baseline/new_high_pool.json",
+   "size": 107866
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/_起点数据/20261218/next_auction_prep.json",
+   "remote": "baseline/next_auction_prep.json",
+   "size": 18511
+  },
+  {
+   "local": "/home/user/Doubao/chats/38461207584941314/jingjia-system/_起点数据/20261218/股票系统状态数据包-20261219.zip",
+   "remote": "baseline/股票系统状态数据包-20261219.zip",
+   "size": 33618
+  }
+ ],
+ "total_bytes": 2301223
+}

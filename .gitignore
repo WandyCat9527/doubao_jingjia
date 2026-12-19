@@ -1,17 +1,37 @@
-# 本地邮箱密钥（切勿提交）
+# ===== 密钥（绝对不入库）=====
 mail_config.json
-# 本地环境变量/第三方数据源密钥（切勿提交）
 .env
 .env.local
-# 运行产生的数据（复盘/竞价/采样/终态/预备文件）
+*.pem
+*.key
+
+# ===== 运行数据 =====
 data/
-# Python 缓存
+data_test/
+data_test_archive/
+logs/
+*.log
+crontab.bak.*
+
+# ===== 临时/备份 =====
+backup_*/
+*.zip
+*.bak
+*.tmp
+tmp/
+
+# ===== Python =====
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+
+# ===== 系统 =====
 .DS_Store
-# 备份
-backup_*/
-*.zip
-data_test/
-data_test_archive/
+Thumbs.db
+
+# ===== 例外：允许入库的 =====
+!mail_config.example.json
+!.env.example
+!requirements.txt
+!_起点数据/**

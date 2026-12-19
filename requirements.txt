@@ -1,0 +1,3 @@
+# 运行时零第三方依赖（全部标准库 urllib/smtplib/email/json/statistics/...）
+# 本文件只列"测试与开发"用途的可选依赖；不装也能跑全部业务任务。
+pytest>=7.0        # 仅用于 python3 -m pytest tests/

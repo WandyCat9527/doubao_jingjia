@@ -102,23 +102,37 @@ def _mirror_inputs():
     """测试态先把"输入型"正式数据拷进本次测试目录，让脚本照常读、但只往测试目录写。
 
     只拷小文件（预备文件、池子主文件与历史索引、成交额历史），不含 27M 的 K 线缓存。
+
+    2026-12-19 修复：原实现按文件名顺序累加、超 2M 就 break，data/prep 一涨到 2.3M
+    就把排在后面的 `verdict_*.json`（判定结论，报告的唯一判定来源）整批跳过，
+    沙箱跑出来的报告判定全是"待判定"。改为：按体积从小到大拷、单文件超 512KB 跳过、
+    总上限 8MB，并显式排除 zip/日志。这样小体积的关键输入（verdict / auction_picks /
+    next_auction_prep）永远先落地，大文件（review_analysis、board_flow）让位。
     """
     dst_root = os.path.join(TEST_ROOT, _STATE['run_id'])
-    pairs = [('prep', os.path.join(_ROOT, 'data', 'prep'), 2 * 1024 * 1024),
-             ('history/pool', os.path.join(_ROOT, 'data', 'history', 'pool'), 2 * 1024 * 1024)]
+    SKIP_EXT = ('.zip', '.log', '.tmp')
+    FILE_LIMIT = 512 * 1024
+    pairs = [('prep', os.path.join(_ROOT, 'data', 'prep'), 8 * 1024 * 1024),
+             ('history/pool', os.path.join(_ROOT, 'data', 'history', 'pool'), 8 * 1024 * 1024)]
     for sub, src, limit in pairs:
         if not os.path.isdir(src):
             continue
         dst = os.path.join(dst_root, sub)
         os.makedirs(dst, exist_ok=True)
-        total = 0
-        for fn in sorted(os.listdir(src)):
+        files = []
+        for fn in os.listdir(src):
             sp = os.path.join(src, fn)
-            if not os.path.isfile(sp):
+            if not os.path.isfile(sp) or fn.lower().endswith(SKIP_EXT):
                 continue
-            total += os.path.getsize(sp)
-            if total > limit:
+            files.append((os.path.getsize(sp), fn, sp))
+        files.sort()          # 小的先拷，保证关键判定文件不被大文件挤掉
+        total = 0
+        for size, fn, sp in files:
+            if size > FILE_LIMIT:
+                continue
+            if total + size > limit:
                 break
+            total += size
             # 不覆盖本 run_id 已产出的文件：复跑同一目录时以本轮结果为准
             if os.path.exists(os.path.join(dst, fn)):
                 continue

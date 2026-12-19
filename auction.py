@@ -27,6 +27,8 @@ import json
 import time
 import argparse
 import datetime
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
@@ -35,6 +37,31 @@ from common import ths_source as ths
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
 REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
+
+def to_shares(v, src):
+    """竞价匹配量统一归一为「股」。
+
+    实测（2026-12-19，000586 汇源通信 12-18）：
+      同花顺 auction_volume = 62288 → 手（×100＝622.88万股，×12.38＝77112544 与 auction_amount 完全对齐）
+      腾讯  qt.gtimg volume = 477116 → 手（×100＝47711634 股，与新浪/同花顺日K一致）
+      新浪  quotes.sina.cn volume = 47711634 → 股
+    三源塞进同一字段时若不归一，会差 100 倍，抢筹量能判断直接被误导。
+    """
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if src in ('同花顺', '腾讯(兜底)', '腾讯'):
+        return int(round(f * 100))
+    return int(round(f))
+
+
+def shares_src(src):
+    """该来源的原始量单位（用于报告标注，不改取值）。"""
+    return '手' if src in ('同花顺', '腾讯(兜底)', '腾讯') else '股'
+
 
 STAGE_TIME = {'0920': '09:20:00', '0924': '09:24:00', '092430': '09:24:30'}
 STAGE_DEADLINE = {'0920': '09:20:30', '0924': '09:24:30', '092430': '09:25:00'}
@@ -141,13 +168,13 @@ def do_sample(date_str, stage):
         s_price = (s or {}).get('price') or 0
         s_prev = (s or {}).get('prev_close') or 0
 
-        src, price, prev, matched = '未核实', None, None, None
+        src, price, prev, matched, matched_raw = '未核实', None, None, None, None
         extra = {}
         cross = None
 
         if h_price and h_prev:
             price, prev, src = h_price, h_prev, '同花顺'
-            matched = h.get('auction_volume')
+            matched_raw = h.get('auction_volume')      # 同花顺竞价量为「手」，最后统一归一为股
             extra = {
                 'unmatched_volume': h.get('auction_unmatched'),
                 'volume_ratio': h.get('auction_volume_ratio'),
@@ -165,13 +192,19 @@ def do_sample(date_str, stage):
                     conflict_names.append(names[code])
         elif t_price and t_prev:
             price, prev, src = t_price, t_prev, '腾讯(兜底)'
-            matched = t.get('volume')
+            matched_raw = t.get('volume')
             if s_price:
                 cross = {'source': '新浪', 'price': s_price,
                          'diff_pct': round(abs(price - s_price) / price * 100, 2)}
         elif s_price and s_prev:
             price, prev, src = s_price, s_prev, '新浪(补缺)'
-            matched = s.get('volume')
+            matched_raw = s.get('volume')
+
+        # 匹配量统一归一为「股」，另存原始值与原始单位，避免手/股混用导致 100 倍误差
+        matched = to_shares(matched_raw, src)
+        if src == '同花顺':
+            extra['matched_amount'] = h.get('auction_amount')      # 元，接口口径
+            extra['unmatched_volume'] = to_shares(h.get('auction_unmatched'), '同花顺')
 
         ind_pct = h.get('auction_pct') if src == '同花顺' and h.get('auction_pct') is not None \
             else (round((price / prev - 1) * 100, 2) if price and prev else None)
@@ -180,7 +213,10 @@ def do_sample(date_str, stage):
         snap['data'][code] = {
             'name': names[code], 'source': src,
             'indicative_price': price, 'indicative_pct': ind_pct,
-            'matched_volume': matched, 'prev_close': prev,
+            'matched_volume': matched, 'matched_volume_unit': '股',
+            'matched_volume_raw': matched_raw,
+            'matched_volume_raw_unit': shares_src(src) if src != '未核实' else None,
+            'prev_close': prev,
             'cross_check': cross, **extra,
         }
 
@@ -241,12 +277,84 @@ def one_word_assist(ths, stock_name, group, lu_items, sina_open, limit_pct):
 
 
 def do_collect(date_str):
-    """09:25:03 抓终态：指数、观察股开盘价、涨停/炸板/跌停池。"""
+    """09:25:03 抓终态：三池、指数、新浪快照、同花顺开盘价并发抓取。
+
+    2026-12-19 修：原先三池排在"逐只同花顺日K开盘价"之后串行执行，
+    30~60 只观察股（每只一次行情请求，限频还要补一轮）会把三池拖到 09:25:15 之后，
+    首封判定口径（fbt ≤ 09:25:15）因此被整体推迟。现在三池与指数/新浪快照最先并发起跑。
+    """
+    t0 = time.perf_counter()
     prep = load_prep(date_str)
     codes, names = all_codes(prep)
-    # 指数
-    idx_codes = list(prep['indices'].values())
-    idx_q = ds.sina_quotes(idx_codes, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+    ymd = date_str.replace('-', '')
+    timeline = {}
+    # === 并发取数（2026-12-19 修：三池不再排在逐只开盘价之后）===
+    # 三池（涨停/炸板/跌停）优先级最高：09:25:03 起跑，必须在 09:25:15 前落袋，
+    # 否则首封判定（fbt ≤ 92515）会被逐只日K拖到 09:25:30 之后。
+
+    def _grab_idx():
+        return ds.sina_quotes(list(prep['indices'].values()), timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+
+    def _grab_sina_all():
+        return ds.sina_quotes(codes, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
+
+    def _grab_pools():
+        lu_, lu_t, e1_ = ds.em_limit_up(ymd)
+        lb_, lb_t, e2_ = ds.em_limit_break(ymd)
+        ld_, ld_t, e3_ = ds.em_limit_down(ymd)
+        timeline['三池完成_ms'] = round((time.perf_counter() - t0) * 1000)
+        timeline['三池完成时刻'] = datetime.datetime.now().strftime('%H:%M:%S')
+        return (lu_ or [], lu_t, lb_ or [], lb_t, ld_ or [], ld_t,
+                [x for x in (e1_, e2_, e3_) if x])
+
+    def _grab_klines(codelist):
+        res, lock = {}, threading.Lock()
+
+        def one(c):
+            try:
+                k = ths.daily_kline(ths.to_ths_code(c), date_str, date_str)
+            except Exception:
+                k = None
+            if k and (k[0] or {}).get('open'):
+                with lock:
+                    res[c] = float(k[0]['open'])
+
+        with ThreadPoolExecutor(max_workers=5) as ex2:   # 同花顺逐只日K，5 线程并发
+            list(ex2.map(one, codelist))
+        return res
+
+    # ① 三池先同步取（实测三个请求合计 0.3~1.2 秒）：落袋后才做后面的活，
+    #    这样 09:25:03 起跑、最迟 09:25:05 就有三池，绝不会被个股行情拖到 09:25:15 之后。
+    lu, lu_total, lb, lb_total, ld, ld_total, _pool_errs = _grab_pools()
+
+    # ② 指数与新浪快照并发（它们慢，但不影响三池已落袋）
+    _ex = ThreadPoolExecutor(max_workers=2)
+    _f_idx = _ex.submit(_grab_idx)
+    _f_sina = _ex.submit(_grab_sina_all)
+
+    # ③ 开盘价：同花顺批量快照一次取完（0.4~0.5 秒，实测与逐只日K完全一致 41/41），
+    #    缺的才逐只日K补（并发）。原先"全量逐只日K"要 12 秒以上，是三池被推迟的主因。
+    ths_opens = {}
+    if ths.has_key():
+        _batch = ths.price_snapshot(codes) or {}
+        for _c in codes:
+            _v = _batch.get(ths.to_ths_code(_c)) or {}
+            if _v.get('open_price'):
+                ths_opens[_c] = float(_v['open_price'])
+        timeline['开盘价批量完成_ms'] = round((time.perf_counter() - t0) * 1000)
+        _still0 = [c for c in codes if c not in ths_opens]
+        if _still0:
+            ths_opens.update(_grab_klines(_still0))
+        still = [c for c in codes if c not in ths_opens]
+        if still:
+            time.sleep(1.0)
+            ths_opens.update(_grab_klines(still))
+        timeline['开盘价完成_ms'] = round((time.perf_counter() - t0) * 1000)
+
+    idx_q = _f_idx.result()
+    sina = _f_sina.result()
+    _ex.shutdown(wait=True)
+
     idx_out = {}
     for name, code in prep['indices'].items():
         q = idx_q.get(ds.to_market_code(code)) if isinstance(idx_q, dict) else None
@@ -262,31 +370,6 @@ def do_collect(date_str):
     for n, v in idx_out.items():
         if v.get('open') is None:
             v['_src'] = '未核实（新浪缺数，指数不跨源顶替）'
-    # 个股开盘价：同花顺优先（日K当日 open 为定版；日K未写入时回落 final 快照 auction_price 并标"未定版"），
-    # 新浪 / 腾讯只做校验与兜底——竞价环节所有价格一律以同花顺为准。
-    # 实测教训：09:25:07 时 final 快照的 auction_price 与真实开盘价可能不一致
-    # （12-17 有 10/37 只不符，比如维宏股份 final 给 54.02、真实开盘 55.10），
-    # 所以 auction_price 只能当参考，不能当定版依据。
-    sina = ds.sina_quotes(codes, timeout=SINA_TIMEOUT, retries=SINA_RETRIES)
-
-    ths_opens = {}
-    if ths.has_key():
-        def _grab(codes_):
-            for code_ in codes_:
-                try:
-                    k = ths.daily_kline(ths.to_ths_code(code_), date_str, date_str)
-                except Exception:
-                    k = None
-                if k:
-                    op = (k[0] or {}).get('open')
-                    if op:
-                        ths_opens[code_] = float(op)
-        _grab(codes)
-        # 同花顺日K偶发限频/超时：缺的再补一轮，仍缺才回落新浪/腾讯
-        still = [c for c in codes if c not in ths_opens]
-        if still:
-            time.sleep(1.5)
-            _grab(still)
 
     # 同花顺终态快照：补前收（新浪 403/限频时不能没有基准）并给开盘价兜底
     h_prev_map, h_open_fb = {}, {}
@@ -367,11 +450,8 @@ def do_collect(date_str):
         open_check['note'] = ('开盘价大面积回退新浪：%d/%d（%.1f%%），本次开盘价以新浪为准，'
                               '与同花顺口径可能不一致，已在报告中标注' % (_fb, _tt, open_check['fallback_pct']))
 
-    # 三大池（用今日日期）
-    ymd = date_str.replace('-', '')
-    lu, lu_total, e1 = ds.em_limit_up(ymd)
-    lb, lb_total, e2 = ds.em_limit_break(ymd)
-    ld, ld_total, e3 = ds.em_limit_down(ymd)
+    # 三大池：已在函数开头并发取回（见 _grab_pools），这里不再重复请求
+    timeline['总耗时_ms'] = round((time.perf_counter() - t0) * 1000)
     # 竞价涨停：首次封板<=09:25:15（fbt 是 HHMMSS 整数）
     auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92515]
     auction_ld = [x for x in ld if x.get('code')]  # 跌停池，结合开盘价判一字在报告里做
@@ -387,7 +467,8 @@ def do_collect(date_str):
         'limit_break_total': lb_total,
         'limit_down_total': ld_total,
         'limit_down': auction_ld,
-        '_errors': [x for x in (e1, e2, e3) if x],
+        'timeline': timeline,
+        '_errors': _pool_errs,
     }
     # 复盘外竞价异动扫描（全市场现抓、剔除复盘名单、按知识规则标注）
     try:

@@ -404,7 +404,14 @@ def build_facts(date_str, prep, coll, samples):
             'elapsed_sec': v.get('elapsed_sec'), 'source_counts': v.get('source_counts'),
             'modules': v.get('modules'),
             'prices': [{'code': c, 'name': d.get('name'), 'pct': d.get('indicative_pct'),
-                        'matched': d.get('matched_volume'), 'unmatched': d.get('unmatched_volume'),
+                        # 竞价匹配量统一折成「万股」再交给模型：同花顺/腾讯原始为手、新浪为股，
+                        # 不折单位会差 100 倍，抢筹量能判断会被直接误导
+                        'matched_wan_gu': (round(d['matched_volume'] / 1e4, 2)
+                                           if d.get('matched_volume') is not None else None),
+                        'unmatched_wan_gu': (round(d['unmatched_volume'] / 1e4, 2)
+                                             if d.get('unmatched_volume') is not None else None),
+                        'matched_amount_yuan': d.get('matched_amount'),
+                        'volume_ratio': d.get('volume_ratio'),
                         'source': d.get('source')} for c, d in (v.get('data') or {}).items()],
         }
     return {
@@ -427,6 +434,7 @@ def build_facts(date_str, prep, coll, samples):
         '方法口径': {
             '买点唯一': '只认09:25竞价天量龙头抢筹上跳弱转强，其余一律无买点',
             '三档用途': '09:20看方向、09:24看承接、09:24:30看最后一致性；三档价差反映抢筹还是撤退',
+            '量能单位': '匹配量一律折成「万股」、竞价成交额「元」；原始手/股不直接给判断（三源单位不同，差100倍）',
             '一字': '一字开盘且封单厚=透支，不接力；一字打开则看承接',
             '纪律': '未核实明说，不把未核实写成0；不改昨日复盘结论',
         },
@@ -452,11 +460,12 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     GATE = model_gate.Gate('auction', date_str)
     GATE.load()
     _oc = coll.get('open_check') or {}
-    _ev = {'date': date_str, '开盘价来源': {'checked': _oc.get('checked'), 'match': _oc.get('match'),
+    _ev = {'date': date_str, '取数时刻': coll.get('timeline') or {}, '开盘价来源': {'checked': _oc.get('checked'), 'match': _oc.get('match'),
                                           'fallback': _oc.get('fallback'),
                                           'fallback_pct': _oc.get('fallback_pct'),
                                           'large_fallback': _oc.get('large_fallback'),
                                           'note': _oc.get('note')},
+           '取数时刻': coll.get('timeline') or {},
            '指数开盘': {k: v.get('open_pct') for k, v in (coll.get('indices') or {}).items()},
            '竞价涨停': coll.get('auction_limit_up_total'), '涨停': coll.get('limit_up_total'),
            '炸板': coll.get('limit_break_total'), '跌停': coll.get('limit_down_total'),
@@ -471,6 +480,14 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     # 第一章
     L.append('## 竞价盘面')
     L.append('')
+    # 取数时刻（2026-12-19 新增）：三池必须在 09:25:15 前落袋，否则首封判定口径被推迟
+    _tl = coll.get('timeline') or {}
+    if _tl:
+        L.append('- 取数时刻：三池完成 %s（%s ms）／开盘价 %s ms／指数与全市场快照已取；'
+                 '首封判定口径为 fbt ≤ 09:25:15。' % (
+                     _tl.get('三池完成时刻') or '未核实', _tl.get('三池完成_ms'),
+                     _tl.get('开盘价批量完成_ms') or _tl.get('开盘价完成_ms')))
+        L.append('')
     idx_desc = []
     for name, v in coll.get('indices', {}).items():
         if v.get('open'):

@@ -119,6 +119,9 @@ def _mirror_inputs():
             total += os.path.getsize(sp)
             if total > limit:
                 break
+            # 不覆盖本 run_id 已产出的文件：复跑同一目录时以本轮结果为准
+            if os.path.exists(os.path.join(dst, fn)):
+                continue
             shutil.copy2(sp, os.path.join(dst, fn))
     pool = os.path.join(_ROOT, 'data', 'new_high_pool.json')
     if os.path.exists(pool):

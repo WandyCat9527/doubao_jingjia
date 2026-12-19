@@ -908,6 +908,119 @@ FF_FIELDS = {
 }
 
 
+def em_board_members_dc(board_name, board_type=None):
+    """按板块名反查成分股代码（东财数据中心 RPT_F10_CORETHEME_BOARDTYPE，不依赖 push2）。
+
+    board_type='行业' 时只要行业行；None 时取该名下全部。返回 [code6]。
+    """
+    flt = '(BOARD_NAME="%s")' % str(board_name).replace('"', '')
+    if board_type:
+        flt += '(BOARD_TYPE="%s")' % board_type
+    rows = _dc_get('RPT_F10_CORETHEME_BOARDTYPE', 'SECURITY_CODE,BOARD_NAME,BOARD_TYPE',
+                   page_size=1000, filter_expr=flt, pages=4)
+    out, seen = [], set()
+    for r in rows:
+        if board_type and (r.get('BOARD_TYPE') or '') != board_type:
+            continue
+        c = str(r.get('SECURITY_CODE') or '')
+        if len(c) == 6 and c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
+
+
+def board_capacity(boards, snap=None):
+    """板块容量（成交额/流通市值/家数/涨跌家数），口径＝成分股市值加总。
+
+    成分表：东财数据中心（em_board_members_dc）；行情：新浪 hs_a 全市场快照（nmc 万元、amount 元）。
+    返回 {板块名: {'members','amount_yi','nmc_yi','up','down','flat','source'}}。
+    push2 板块列表在本机 503，所以容量改为"成分股加总"，明确写口径，不冒充接口给的板块合计。
+    """
+    if snap is None:
+        snap = all_market_snapshot(max_pages=60)
+    if isinstance(snap, dict) or not snap:
+        return {}
+    by_code = {str(r.get('code')): r for r in snap if r.get('code')}
+    out = {}
+    for name in boards:
+        try:
+            codes = em_board_members_dc(name)
+        except Exception:
+            codes = []
+        if not codes:
+            out[name] = {'members': 0, 'note': '成分表未取到'}
+            continue
+        amt = nmc = 0.0
+        up = down = flat = 0
+        for c in codes:
+            r = by_code.get(c)
+            if not r:
+                continue
+            amt += float(r.get('amount') or 0)
+            nmc += float(r.get('nmc') or 0)
+            ch = r.get('change_pct')
+            try:
+                ch = float(ch)
+            except Exception:
+                ch = None
+            if ch is None:
+                continue
+            if ch > 0:
+                up += 1
+            elif ch < 0:
+                down += 1
+            else:
+                flat += 1
+        out[name] = {'members': len(codes), 'amount_yi': round(amt / 1e8, 2),
+                     'nmc_yi': round(nmc / 1e4, 2), 'up': up, 'down': down, 'flat': flat,
+                     'source': '成分股加总（东财成分表＋新浪行情）'}
+    return out
+
+
+def em_board_fund_flow_multi(kind='concept', days=10, end_date=None):
+    """板块资金流 5日/10日累计（东财数据中心逐日回补后累加）。
+
+    数据中心报表只有"当日"档（RPT_*_FUNDFLOW 每行一个交易日），所以 5日/10日由脚本自算：
+    取最近 days 个交易日（从 end_date 往前按自然日回退、跳过无数据日）的 NET_INFLOW 累加。
+    净占比：数据中心未提供各日成交额，无法累加 → 5日/10日净占比写 None（调用方标未核实）。
+    返回 {板块名: {'net5','net10','days_used5','days_used10','date_list'}}，失败返回 {}。
+    """
+    end_date = end_date or datetime.date.today().isoformat()
+    per_day = []
+    d = datetime.date.fromisoformat(end_date)
+    guard = 0
+    while len(per_day) < days and guard < days * 3:
+        ds_str = d.isoformat()
+        rows = em_board_fund_flow_dc(kind, ds_str, page_size=500, pages=2)
+        if rows:
+            per_day.append((ds_str, {r['name']: r.get('main_net') for r in rows if r.get('name')}))
+        d = d - datetime.timedelta(days=1)
+        guard += 1
+    if not per_day:
+        return {}
+    # 跳过的日数记下来（周末/节日），只对真实有数据的日累加
+    names = set()
+    for _d, m in per_day:
+        names |= set(m.keys())
+    out = {}
+    for n in names:
+        n5 = n10 = 0.0
+        c5 = c10 = 0
+        for i, (_d, m) in enumerate(per_day):
+            v = m.get(n)
+            if v is None:
+                continue
+            if i < 5:
+                n5 += float(v); c5 += 1
+            if i < 10:
+                n10 += float(v); c10 += 1
+        out[n] = {'net5': round(n5 / 1e8, 2) if c5 else None,
+                  'net10': round(n10 / 1e8, 2) if c10 else None,
+                  'days_used5': c5, 'days_used10': c10,
+                  'date_list': [x[0] for x in per_day]}
+    return out
+
+
 def em_board_fund_flow_dc(kind='concept', date_str=None, page_size=500, pages=2):
     """板块资金流·东财数据中心（datacenter-web 报表），可回补历史日。
 

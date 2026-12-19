@@ -129,6 +129,8 @@ def collect(date_str):
 
 
 EM_CONCEPT_CACHE = os.path.join(HERE, 'data', 'cache')
+_SINA_TURN = {}     # {code6: 新浪 hs_a 快照行}，收盘复盘统一从这里取换手/成交额/流通市值
+_STOCK_FACTS = {}   # {name: 换手/平台高/5日涨幅...}，供报告第二章直接取，不依赖 prep 文件是否重写
 
 
 def attach_em_concepts(stocks, date_str):
@@ -284,6 +286,12 @@ def stock_state_sina(code, date_str):
     p5_price = bars[idx - 5]['close'] if idx >= 5 else None
     p5_date = bars[idx - 5]['date'] if idx >= 5 else None
     chg = round((cur['close'] / bars[idx - 1]['close'] - 1) * 100, 2) if idx >= 1 else 0
+    # 平台高点（分工：新浪日K平台高点）：当日之前 20 日最高价，含当日最高另存，便于区分"破平台"与"当日冲高"
+    _pre = bars[max(0, idx - 20):idx]
+    _pre_highs = [b['high'] for b in _pre if b.get('high')]
+    platform_high = max(_pre_highs) if _pre_highs else None
+    dist_high_pct = (round((cur['close'] / platform_high - 1) * 100, 2)
+                     if (platform_high and cur.get('close')) else None)
     # 新浪成交量单位是手，同花顺是股 → 统一折成股再算成交额
     vol_factor = 100 if src == '新浪' else 1
     amount_yi = round(cur['volume'] * vol_factor * cur['close'] / 1e8, 2)
@@ -304,6 +312,8 @@ def stock_state_sina(code, date_str):
         'pct5': pct5, 'pct5_price': p5_price, 'pct5_date': p5_date,
         'tianliang': bool(tian), 'vol_ratio5': tratio, 'amount_yi': amount_yi,
         'vol_ratio_prev': vol_ratio_prev, 'prior_one_word': prior_one_word,
+        'platform_high': platform_high, 'dist_high_pct': dist_high_pct,
+        'day_high': cur.get('high'), 'platform_days': len(_pre),
     }
 
 
@@ -547,9 +557,11 @@ def build_prep(date_str, coll, analyses, emotion):
                 expect = '修复'
             elif st.get('tianliang') and st.get('change_pct', 0) < 5:
                 expect = '弱转强观察'
-            # 天量质量评级（换手来自涨停池 hs；缺字段则标"换手未核实"，不编造）
-            tq = signals.tianliang_grade(st.get('vol_ratio5'), x.get('turnover'),
-                                         st.get('vol_ratio_prev'))
+            # 天量质量评级：换手优先取新浪 hs_a（轮动分工口径），新浪取不到才回退东财涨停池 hs 并标注
+            _tv_sina = (_SINA_TURN.get(str(code)) or {}).get('turnover')
+            _tv_src = '新浪' if _tv_sina is not None else ('东财涨停池' if x.get('turnover') is not None else None)
+            _tv = _tv_sina if _tv_sina is not None else x.get('turnover')
+            tq = signals.tianliang_grade(st.get('vol_ratio5'), _tv, st.get('vol_ratio_prev'))
             stocks.append({
                 'name': x.get('name'), 'code': str(code), 'thscode': ths,
                 'limit_pct': 20 if str(code).startswith(('30', '688')) else 10,
@@ -557,13 +569,17 @@ def build_prep(date_str, coll, analyses, emotion):
                 'prior_state': {
                     '连板数': lbc, '5日涨幅': st.get('pct5'), '成交额亿': st.get('amount_yi'),
                     '天量': st.get('tianliang'), '量比5日': st.get('vol_ratio5'), '断板': broken,
-                    '换手率': (round(float(x['turnover']), 2) if x.get('turnover') is not None else None),
+                    '换手率': (round(float(_tv), 2) if _tv is not None else None),
+                    '换手来源': _tv_src,
+                    '换手_东财池': (round(float(x['turnover']), 2) if x.get('turnover') is not None else None),
                     '倍天量': tq.get('beitianliang'),
                     '天量评级': tq.get('quality'), '天量质量说明': tq.get('note'),
                     '昨日一字': st.get('prior_one_word'),
+                    '平台高点': st.get('platform_high'), '距平台高%': st.get('dist_high_pct'),
                 },
                 'expectation': expect,
             })
+            _STOCK_FACTS[str(x.get('name'))] = dict(stocks[-1]['prior_state'], 代码=str(code))
         if not stocks:
             continue
         stocks.sort(key=lambda s: -s['prior_state']['连板数'])
@@ -709,6 +725,21 @@ def main():
     print('  逐日回溯:', days[0], '~', days[-1], '(%d个交易日)' % len(days))
     if daily_errors:
         print('  [警告] 逐日池部分失败:', daily_errors)
+
+    # 新浪全市场快照（分工：新浪个股行情量额换手；也供板块容量按成分股加总）
+    _SINA_TURN.clear()
+    _snap = None
+    try:
+        _snap = ds.all_market_snapshot(max_pages=60)
+        if isinstance(_snap, list) and _snap:
+            _SINA_TURN.update({str(r.get('code')): r for r in _snap if r.get('code')})
+            print('  新浪快照: %d 只（含换手/成交额/流通市值）' % len(_SINA_TURN))
+        else:
+            _snap = None
+            print('  [警告] 新浪快照失败，换手回退东财涨停池字段并标注')
+    except Exception as e:
+        _snap = None
+        print('  [警告] 新浪快照异常:', e)
 
     analyses = []
     for concept, stocks in cg.items():
@@ -899,6 +930,85 @@ def main():
     if extra['yday'].get('names'):
         codes = [name2code[n] for n in extra['yday']['names'] if n in name2code]
         extra['yday_outcome'] = rx.quote_pct(list(dict.fromkeys(codes))[:10], date_str, rev)
+    # ===== 分工补齐（2026-12-19）：分时反转核查 / 巨潮互证 / 板块容量 / 资金流5日10日 =====
+    # ① 分时反转核查（只核反转候选：炸板过，或首封≠末封中间开过板）
+    try:
+        rev, seen_r = [], set()
+        for x in (coll.get('lb') or []) + (coll.get('lu') or []):
+            c = str(x.get('code') or '')
+            if not c or c in seen_r:
+                continue
+            try:
+                ot = int(x.get('open_times') or 0)
+            except Exception:
+                ot = 0
+            fs, ls = x.get('first_seal'), x.get('last_seal')
+            opened = bool(ot) or (fs and ls and str(ls) > str(fs))
+            if not opened:
+                continue
+            seen_r.add(c)
+            rev.append({'code': c, 'name': x.get('name'), 'hybk': x.get('hybk'),
+                        'lbc': int(x.get('lbc') or 1), 'open_times': ot})
+        extra['trends'] = rx.trend_batch(rev[:40], date_str)
+        _ok = [x for x in extra['trends'] if (x.get('trend') or {}).get('source') != '未核实']
+        print('  分时反转核查: %d 只（取到 %d，源=%s）' % (
+            len(extra['trends']), len(_ok),
+            (_ok[0]['trend']['source'] if _ok else '未核实')))
+    except Exception as e:
+        extra['trends'] = []
+        print('  [警告] 分时反转核查失败:', e)
+
+    # ② 巨潮公告互证（龙头助攻公告补充；窗口＝复盘日 00:00~15:30）
+    try:
+        import overnight as ov
+        codes_c = []
+        for a in analyses[:6]:
+            ld = a.get('leader') or {}
+            if ld.get('code'):
+                codes_c.append({'code': str(ld['code']), 'name': ld.get('name'), 'sector': a['concept']})
+            for x in (a.get('low_assist') or [])[:3]:
+                if x.get('code'):
+                    codes_c.append({'code': str(x['code']), 'name': x.get('name'), 'sector': a['concept']})
+        ded, seen_c = [], set()
+        for x in codes_c:
+            if x['code'] not in seen_c:
+                seen_c.add(x['code'])
+                ded.append(x)
+        since = datetime.datetime.strptime(date_str + ' 00:00:00', '%Y-%m-%d %H:%M:%S')
+        until = datetime.datetime.strptime(date_str + ' 15:30:00', '%Y-%m-%d %H:%M:%S')
+        extra['cninfo'] = ov.fetch_cninfo_announcements(ded[:12], since, until) if ded else []
+        print('  巨潮互证: %d 条（查 %d 只）' % (len(extra['cninfo']), len(ded[:12])))
+    except Exception as e:
+        extra['cninfo'] = []
+        print('  [警告] 巨潮互证失败:', e)
+
+    # ③ 板块容量（成交额/流通市值/家数，成分股加总口径）
+    try:
+        _names = []
+        for a in analyses[:5]:
+            for nm in (list((a.get('em_concept_market') or {}).keys())[:2] or [a['concept']]):
+                if nm and nm not in _names:
+                    _names.append(nm)
+        extra['board_cap'] = ds.board_capacity(_names[:10], snap=_snap)
+        print('  板块容量: %d 个板块（成分股加总）' % len(extra['board_cap']))
+    except Exception as e:
+        extra['board_cap'] = {}
+        print('  [警告] 板块容量失败:', e)
+
+    # ④ 资金流 5日/10日（数据中心逐日回补累加）
+    try:
+        extra['flow510'] = {}
+        for kind in ('industry', 'concept'):
+            m = ds.em_board_fund_flow_multi(kind, days=10, end_date=date_str)
+            extra['flow510'][kind] = m
+        _d = next(iter((extra['flow510'].get('industry') or {}).values()), {})
+        print('  资金流5/10日: 行业%d 概念%d（用 %s）' % (
+            len(extra['flow510'].get('industry') or {}), len(extra['flow510'].get('concept') or {}),
+            (_d.get('date_list') or ['未核实'])[-1]))
+    except Exception as e:
+        extra['flow510'] = {}
+        print('  [警告] 资金流5/10日失败:', e)
+
     # 板块成交额（东财板块列表，可能 503 → 写未核实）
     try:
         boards = ds.em_boards('concept')
@@ -944,6 +1054,13 @@ def main():
         except Exception:
             pass
     json.dump(prep, open(pp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    # 个股事实（换手/平台高）在 build_prep 里才算出来，这里回填并重写分析结果，供报告第二章直接用
+    try:
+        out['extra']['stock_facts'] = dict(_STOCK_FACTS)
+        json.dump(out, open(fp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+        print('  个股事实回填: %d 只（换手/平台高）' % len(_STOCK_FACTS))
+    except Exception as e:
+        print('  [警告] 个股事实回填失败:', e)
     print('[预备文件]', pp)
     print('  次日', prep['for_date'], '入选板块(%d):' % len(prep['groups']),
           [g['sector'] for g in prep['groups']])

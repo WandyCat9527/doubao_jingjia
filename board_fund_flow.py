@@ -52,8 +52,28 @@ def _yi(v):
         return None
 
 
-def fetch(kind='concept', verbose=True, date_str=None):
+def fetch(kind='concept', verbose=True, date_str=None, days=10):
     rows = ds.em_board_fund_flow(kind, verbose=verbose, date_str=date_str)
+    # 5日/10日主力净额：数据中心报表只有当日档，这里逐日回补后由脚本累加（净占比无成交额可累，留空）
+    try:
+        multi = ds.em_board_fund_flow_multi(kind, days=days, end_date=date_str)
+    except Exception:
+        multi = {}
+    if multi:
+        for r in rows:
+            m = multi.get(r.get('name'))
+            if not m:
+                continue
+            # 只有真的回补到多日才写 5/10 日；只回补到 1 天就留空 + 记原因，绝不拿当日值冒充累计
+            _d5, _d10 = m.get('days_used5'), m.get('days_used10')
+            r['days_used5'], r['days_used10'] = _d5, _d10
+            if m.get('net5') is not None and (_d5 or 0) >= 2:
+                r['main_net5'] = m['net5'] * 1e8
+            if m.get('net10') is not None and (_d10 or 0) >= 2:
+                r['main_net10'] = m['net10'] * 1e8
+            if (_d5 or 0) < 2:
+                r['note5'] = '该板块近%d个交易日资金流报表只回补到%d日（东财概念资金流仅提供当日档），5/10日累计不给' % (
+                    days, _d5 or 0)
     out = []
     for r in rows:
         row = dict(r)
@@ -103,8 +123,8 @@ def render_md(date_str, data):
                                       _pct(r.get('main_pct')), _ud(r)) for r in bot))
         if any(r.get('main_net5') is None for r in rows):
             L.append('')
-            L.append('*5日/10日主力净额、板块成交额、板块涨跌家数：数据中心报表未提供该三列，'
-                     'push2 板块列表本机 503，故本次**未核实**，不编造。*')
+            L.append('*5日/10日主力净额：数据中心只有当日档，脚本按最近10个交易日逐日回补后累加，'
+                     '取不到的板块写未核实；5日/10日净占比因无法累加成交额，一律不给。*')
         L.append('')
     L.append('*资金流只作互证：板块涨幅与主力净额同向＝真加强；涨幅靠前但主力净流出＝拉高出货嫌疑，需与涨停梯队并看。*')
     return '\n'.join(L)

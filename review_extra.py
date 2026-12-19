@@ -192,3 +192,53 @@ def quote_pct(codes, date_str=None, names=None):
                     p = round((pr / pc - 1) * 100, 2)
                 out[c] = {'name': v.get('name'), 'pct': p, 'price': pr}
     return out
+
+
+def trend_facts(code, date_str=None):
+    """收盘分时反转核查（东财分时→腾讯分时→新浪分时，全天口径）。
+
+    给出：振幅%、全天最高/最低与低点时间、均价、收盘价站上均价的时间占比。
+    收盘复盘不需要 11:30 截断，全部时点都算。取不到返回 {'source': '未核实', ...}。
+    """
+    from common import datasource as ds
+    bars = ds.em_trends(code, date_str)
+    src = '东财分时'
+    if not bars:
+        bars = ds.tx_minline(code, date_str)
+        src = '腾讯分时（东财不可达，备用主路径）'
+    if not bars:
+        bars = ds.sina_minline(code)
+        src = '新浪分时（东财/腾讯均不可达；官方均价）'
+    if not bars:
+        return {'source': '未核实', 'note': '三个分时源均未取到'}
+    prices = [b['price'] for b in bars if b.get('price')]
+    if not prices:
+        return {'source': '未核实', 'note': '分时无有效价格'}
+    hi, lo = max(prices), min(prices)
+    lo_t = next((b['time'] for b in bars if b.get('price') == lo), '')
+    avgs = [b['avg'] for b in bars if b.get('avg')]
+    above = sum(1 for b in bars if b.get('avg') and b.get('price') and b['price'] >= b['avg'])
+    tot = sum(1 for b in bars if b.get('avg'))
+    return {'source': src,
+            '振幅%': round((hi / lo - 1) * 100, 2) if lo else None,
+            '最高': hi, '最低': lo, '低点时间': str(lo_t)[:5],
+            '均价': round(sum(avgs) / len(avgs), 2) if avgs else None,
+            '收盘价在均价上方占比%': round(above / tot * 100, 1) if tot else None,
+            '点数': len(bars)}
+
+
+def trend_batch(rows, date_str, workers=8):
+    """并发跑分时反转核查。rows=[{'code','name'}]，返回 [{...,'trend': {...}}]。"""
+    import concurrent.futures
+    out = []
+    if not rows:
+        return out
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        futs = {ex.submit(trend_facts, r['code'], date_str): r for r in rows}
+        for f, r in futs.items():
+            try:
+                t = f.result()
+            except Exception as e:
+                t = {'source': '未核实', 'note': str(e)}
+            out.append(dict(r, trend=t))
+    return out

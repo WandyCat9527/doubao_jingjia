@@ -284,10 +284,12 @@ def do_collect(date_str):
     fbt ≤ 09:25:15 的竞价涨停判定因此会漏掉后封的票。现在三池最先同步取，随后指数/新浪/开盘价并发。
     """
     t0 = time.perf_counter()
+    _t_run = datetime.datetime.now()          # collect 真实起跑钟点（报告要拿它和落袋钟点对照）
     prep = load_prep(date_str)
     codes, names = all_codes(prep)
     ymd = date_str.replace('-', '')
-    timeline = {}
+    timeline = {'起跑时刻': _t_run.strftime('%H:%M:%S'),
+                '读预备_ms': round((time.perf_counter() - t0) * 1000)}
     # === 并发取数（2026-12-19 修：三池不再排在逐只开盘价之后）===
     # 三池（涨停/炸板/跌停）优先级最高：09:25:15 起跑，必须最先落袋（约 0.7 秒），
     # 否则首封判定（fbt ≤ 92515）会被逐只日K拖到 09:25:30 之后。

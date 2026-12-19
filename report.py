@@ -483,10 +483,14 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     # 取数时刻（2026-12-19 新增）：三池必须在 09:25:15 前落袋，否则首封判定口径被推迟
     _tl = coll.get('timeline') or {}
     if _tl:
-        L.append('- 取数时刻（起跑 09:25:15）：三池完成 %s（起跑后 %s ms）／开盘价 %s ms；'
-                 '首封判定口径 fbt ≤ 09:25:15，三池越早落袋漏报越少。' % (
-                     _tl.get('三池完成时刻') or '未核实', _tl.get('三池完成_ms'),
-                     _tl.get('开盘价批量完成_ms') or _tl.get('开盘价完成_ms')))
+        _start, _pool_t = _tl.get('起跑时刻'), _tl.get('三池完成时刻')
+        _note = '' if str(_start or '').startswith('09:25') else \
+            '（本次起跑不在 09:25 时段，属测试复跑，两个钟点只证明先后顺序，不代表实盘落袋时刻）'
+        L.append('- 取数时刻：起跑 %s → 三池落袋 %s（用时 %s ms，其中读预备文件 %s ms）／开盘价取齐 %s ms%s。' % (
+            _start or '未核实', _pool_t or '未核实', _tl.get('三池完成_ms'),
+            _tl.get('读预备_ms'), _tl.get('开盘价批量完成_ms') or _tl.get('开盘价完成_ms'), _note))
+        L.append('- 判定口径：竞价涨停＝首次封板时间不晚于 **09:25:15**（`fbt ≤ 092515`）；'
+                 '三池越早落袋，刚封板的那几只越不容易漏。')
         L.append('')
     idx_desc = []
     for name, v in coll.get('indices', {}).items():

@@ -1177,8 +1177,8 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                 _v = g.get(_k)
                 L.append('- %s：%s' % (_k, ('、'.join(_v) if isinstance(_v, list) else (_v or '无'))))
             L.append('')
-    elif not vw:
-        # 脚本初排（只为模型定稿提供槽位，不作结论）
+    elif not vw and not GATE.judgments.get('ch14_四类分组'):
+        # 脚本初排（只为模型定稿提供槽位，不作结论）；模型已按 key 定稿时不再输出，避免两套分组并列
         for a in analyses[:6]:
             _lid = a.get('leader') or {}
             _st = a.get('all_stocks') or []

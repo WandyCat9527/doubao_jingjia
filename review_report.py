@@ -12,6 +12,10 @@
 无表格、未核实项明说不编造、板块/个股加粗。
 输入 review_engine.py 生成的 review_analysis_<date>.json。
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import re
 import sys
@@ -27,8 +31,8 @@ from common import ths_cross as cx
 from review_engine import load_config, next_trade_day, prev_trade_day, CONCEPT_MERGE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPORT_DIR = os.path.join(HERE, 'data', 'reports')
-ANALYSIS_DIR = os.path.join(HERE, 'data', 'prep')
+REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
+ANALYSIS_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
 
 IDX = {'上证指数': 'sh000001', '深证成指': 'sz399001', '创业板指': 'sz399006', '科创50': 'sh000688'}
 
@@ -143,7 +147,7 @@ def _name_of(analyses, code):
 
 def load_new_high_pool(date_str):
     """读当日百日新高池判据包（new_high_pool.py 产出）；没有就返回 None。"""
-    fp = os.path.join(HERE, 'data', 'prep', 'new_high_pool_%s.json' % date_str)
+    fp = sandbox.redirect(os.path.join(HERE, 'data', 'prep', 'new_high_pool_%s.json' % date_str))
     if not os.path.exists(fp):
         return None
     try:
@@ -652,7 +656,7 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
     mains = extra.get('main_biz') or {}
     notes = []
     try:
-        pth = os.path.join(HERE, 'data', 'prep', 'next_auction_prep_%s.json' % date_str)
+        pth = sandbox.redirect(os.path.join(HERE, 'data', 'prep', 'next_auction_prep_%s.json' % date_str))
         if os.path.exists(pth):
             notes = json.load(open(pth, encoding='utf-8')).get('overnight_notes') or []
     except Exception:

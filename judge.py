@@ -8,13 +8,17 @@
 
 task ∈ review|auction|noon|overnight
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import json
 import os
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PREP = os.path.join(HERE, 'data', 'prep')
+PREP = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
 TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘', 'overnight': '隔夜简报'}
 SCRIPTS = {'review': 'review_report.py', 'auction': 'report.py',
            'noon': 'noon_review.py', 'overnight': 'overnight.py'}

@@ -29,7 +29,8 @@ import os
 TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘', 'overnight': '隔夜简报'}
 
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PREP_DIR = os.path.join(_HERE, 'data', 'prep')
+from common import sandbox
+PREP_DIR = sandbox.redirect(os.path.join(_HERE, 'data', 'prep'))
 
 PENDING_TMPL = '**待模型判定**（请求单：`%s`）'
 
@@ -78,7 +79,7 @@ class Gate(object):
 
     def fill(self, text):
         import re
-        req_fp = os.path.join('data', 'prep', 'judge_request_%s_%s.md' % (self.task, self.date))
+        req_fp = os.path.join(self.prep_dir, 'judge_request_%s_%s.md' % (self.task, self.date))
         missing = []
 
         def _rep(m):

@@ -22,6 +22,10 @@
   data/prep/new_high_pool_<date>.json        当日快照（给复盘/竞价当判据包读）
   data/prep/new_high_pool_<date>.md          当日池子正文（报告第八章引用）
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import argparse
 import datetime
 import json
@@ -35,7 +39,7 @@ sys.path.insert(0, HERE)
 from common import datasource as ds
 from common import sina_fallback as sf
 
-DATA = os.path.join(HERE, 'data')
+DATA = sandbox.redirect(os.path.join(HERE, 'data'))
 PREP = os.path.join(DATA, 'prep')
 CACHE = os.path.join(DATA, 'cache')
 KLINE_DIR = os.path.join(CACHE, 'kline140')

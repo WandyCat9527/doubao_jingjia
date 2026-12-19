@@ -13,3 +13,4 @@ __pycache__/
 # 备份
 backup_*/
 *.zip
+data_test/

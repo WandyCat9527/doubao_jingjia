@@ -8,12 +8,13 @@ import datetime
 import glob
 import json
 import os
+from common import sandbox
 import re
 
 from common import datasource as ds
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HIST_DIR = os.path.join(HERE, 'data', 'history')
+HIST_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'history'))
 REPORT_DIR = os.path.join(HERE, 'data', 'reports')
 
 IDX = {'上证指数': 'sh000001', '深证成指': 'sz399001'}

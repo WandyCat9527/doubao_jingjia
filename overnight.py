@@ -20,6 +20,10 @@
 用法：
   python3 overnight.py [--date YYYY-MM-DD]
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import sys
 import json
@@ -36,8 +40,8 @@ from common import model_gate
 from review_engine import CONCEPT_MERGE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PREP_DIR = os.path.join(HERE, 'data', 'prep')
-REPORT_DIR = os.path.join(HERE, 'data', 'reports')
+PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
+REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 
 # 美股指数代码 → 展示名称 / 新浪页面链接
 # 外盘：主源腾讯（qt.gtimg.cn，实测通），回退新浪美股（hq.sinajs.cn，本机 403 时自动跳过）
@@ -973,8 +977,8 @@ def main():
         news = news[:12]
 
     facts = build_facts(date_str, prep, analysis, us, anns, news)
-    fp = args.facts_out or os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                        'data', 'prep', 'overnight_facts_%s.json' % date_str)
+    fp = args.facts_out or sandbox.redirect(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        'data', 'prep', 'overnight_facts_%s.json' % date_str))
     os.makedirs(os.path.dirname(fp), exist_ok=True)
     json.dump(facts, open(fp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print('[判据包]', fp)

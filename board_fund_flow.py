@@ -15,6 +15,10 @@
   python3 board_fund_flow.py --date 2026-12-18 --kind industry
   python3 board_fund_flow.py --date 2026-12-18 --no-email
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import argparse
 import datetime
 import json
@@ -26,7 +30,7 @@ sys.path.insert(0, HERE)
 
 from common import datasource as ds
 
-DATA = os.path.join(HERE, 'data')
+DATA = sandbox.redirect(os.path.join(HERE, 'data'))
 PREP = os.path.join(DATA, 'prep')
 
 FIELDS_CN = [

@@ -18,6 +18,10 @@
 口径纪律：未核实项明说，不编造家数/5日涨幅/成交额/名单；一只股只归一个概念；
          只触及涨停未封板不计涨停；同花顺与东财池口径不同，不混用不相减。
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import re
 import sys
@@ -35,8 +39,8 @@ from review_engine import (load_config, prev_trade_day, next_trade_day,
                            hybk_to_concept, CONCEPT_MERGE)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PREP_DIR = os.path.join(HERE, 'data', 'prep')
-REPORT_DIR = os.path.join(HERE, 'data', 'reports')
+PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
+REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 
 MIN_B = ('https://quotes.sina.cn/cn/api/jsonp_v2.php/var%20_=/'
          'CN_MarketDataService.getKLineData?symbol={}&scale=30&ma=no&datalen={}')

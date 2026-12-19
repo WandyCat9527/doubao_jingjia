@@ -9,6 +9,10 @@
 仓位：一字助攻3只→70%、2只→50%、1只→30%、0只→放弃
 只用竞价时点信息，不用盘中/收盘倒推；未核实项明说不编造。
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import sys
 import json
@@ -17,6 +21,7 @@ import glob
 import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from common import datasource as ds
 from common import signals
 from common import model_gate

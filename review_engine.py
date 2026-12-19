@@ -12,6 +12,10 @@
 
 未核实项明说不编造。只用当日及此前数据，不预知次日。
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import re
 import sys
@@ -27,8 +31,8 @@ from common import signals
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, 'config.json')
-PREP_DIR = os.path.join(HERE, 'data', 'prep')
-REPORT_DIR = os.path.join(HERE, 'data', 'reports')
+PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
+REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 
 # 行业 → 概念合并口径（文档第81行：电机+专用设备+自动化设备+通用设备=装备制造）
 # 一只股票只归一个概念，重叠不可相加；按列表顺序优先匹配

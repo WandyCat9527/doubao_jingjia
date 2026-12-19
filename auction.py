@@ -16,6 +16,10 @@
 时间约束：集合竞价可操作窗口只有 09:20~09:25 共 5 分钟，
 本模块每个档位的取数预算为 6 秒（超预算即接受已有数据并标记，绝不硬等）。
 """
+from common import sandbox
+
+sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
+
 import os
 import re
 import sys
@@ -29,8 +33,8 @@ from common import datasource as ds
 from common import ths_source as ths
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PREP_DIR = os.path.join(HERE, 'data', 'prep')
-REPORT_DIR = os.path.join(HERE, 'data', 'reports')
+PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
+REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 
 STAGE_TIME = {'0920': '09:20:00', '0924': '09:24:00', '092430': '09:24:30'}
 STAGE_DEADLINE = {'0920': '09:20:30', '0924': '09:24:30', '092430': '09:25:00'}

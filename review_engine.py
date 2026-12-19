@@ -911,8 +911,14 @@ def main():
             seen_b[r['code']] = r
     extra['broken_high'] = list(seen_b.values())[:5]
     # 龙虎榜（当日数据收盘后约17:00才发布，15:05 通常为空 → 报告写未核实）
-    extra['lhb'] = ds.em_lhb(date_str)[:50]
-    extra['lhb_org'] = ds.em_lhb(date_str, org=True)[:30]
+    extra['lhb'] = ds.em_lhb(date_str)          # 分页取全，不截断（12-19 修复：原来只取50条）
+    extra['lhb_org'] = ds.em_lhb(date_str, org=True)
+    extra['lhb_stat'] = {   # 条目数（未去重）与只数（去重）两个口径都给，防止两边对不上账
+        '全席位条目': ds.em_lhb_count(date_str),
+        '机构条目': ds.em_lhb_count(date_str, org=True),
+        '全席位只数': len(extra['lhb']),
+        '机构只数': len(extra['lhb_org']),
+    }
     # 新高候选：涨停池按成交额取前15只
     try:
         cand = [str(x.get('code')) for x in sorted(lu, key=lambda y: -(y.get('amount') or 0))[:15]]

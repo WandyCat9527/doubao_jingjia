@@ -943,6 +943,21 @@ def do_backfill(date_str):
         coll['boards'] = {'ok': False, 'note': '板块扫描失败: %s' % e}
     cp = os.path.join(PREP_DIR, 'collect_%s.json' % date_str)
     json.dump(coll, open(cp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    # 竞价备选候选草稿：收盘复盘第十二章要结账"当日竞价备选"，原来没脚本产出过这份记录，
+    # 12-18 才靠对端数据包补。这里采集完立刻出 draft，模型定稿后写 auction_picks_<date>.json。
+    try:
+        from common import auction_picks as _ap
+        _pd = _ap.build(date_str, coll)
+        if _pd.get('ok'):
+            json.dump(_pd, open(os.path.join(PREP_DIR, 'auction_picks_%s.draft.json' % date_str),
+                                'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+            print('[备选候选] %d 个板块候选，其中可看 %d、观察 %d、被规则挡下 %d' % (
+                len(_pd.get('picks') or []) + len(_pd.get('blocked') or []),
+                sum(1 for x in _pd['picks'] if x['tier'] == 'candidate'),
+                sum(1 for x in _pd['picks'] if x['tier'] == 'watch'),
+                len(_pd.get('blocked') or [])))
+    except Exception as _e:
+        print('[备选候选] 生成失败（不影响采集）: %s' % _e)
     ok_open = sum(1 for v in open_out.values() if v.get('open'))
     print('[回填] %s 指数 %s' % (date_str, {k: v['open_pct'] for k, v in idx_out.items()}))
     print('  个股开盘价 %d/%d 核实；涨停 %s / 炸板 %s / 跌停 %s；竞价封板 %d' % (

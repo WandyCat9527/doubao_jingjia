@@ -6,7 +6,7 @@
   开头结论 → 一、市场宽度与量能 → 二、高标池与量价 → 三、板块强弱及资金容量（热门前5）
   → 四、近7天概念复盘 → 五、综合证据 → 六、龙虎榜及资金结构 → 七、产业逻辑与催化
   → 八、趋势核心与新高 → 九、异常波动及监管 → 十、核心股票池 → 十一、午间判断验证
-  → 十二、昨日竞价备选验证 → 十三、四条结论 → 十四、明日观察名单与情景预案
+  → 十二、当日竞价备选验证 → 十三、四条结论 → 十四、明日观察名单与情景预案
   结尾：方法推演学习，不构成投资建议。
 
 无表格、未核实项明说不编造、板块/个股加粗。
@@ -125,9 +125,24 @@ def lifecycle(a):
     return '扩散'
 
 
-def amount_line(extra):
+def amount_line(extra, date_str=''):
     amt = extra.get('amount') or {}
     if not amt.get('ok'):
+        # 兜底（12-19）：历史日成交额走东财指数成交额，取到就写，取不到才写未核实；不写实时值顶替历史
+        try:
+            import sys as _s
+            _s.path.insert(0, HERE)
+            from common import datasource as _ds
+            _a = _ds.index_amount(date_str)
+            if _a and _a.get('total'):
+                _t = float(_a['total'] or 0) / 1e8
+                _sh = float(_a.get('sh') or 0) / 1e8
+                _sz = float(_a.get('sz') or 0) / 1e8
+                return ('沪深两市成交约**%.0f亿元**（上证%.0f亿＋深证%.0f亿，%s，大盘指数口径非个股加总）；'
+                        '环比按用户要求不做。' % (_t, _sh, _sz, _a.get('source') or '指数成交额'))
+        except Exception:
+            pass
+        amt = {}
         why = amt.get('note') or '指数成交额字段未取到'
         return ('沪深两市成交额**未核实**（%s；当日收盘跑时主源＝腾讯指数快照字段37，'
                 '历史日因只存实时快照不回溯而写未核实）。' % why)
@@ -330,7 +345,19 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
     # ===== 一、市场宽度与量能 =====
     L.append('## 一、市场宽度与量能')
     L.append('')
-    if br.get('ok'):
+    _scope = br.get('index_scope') or {}
+    if br.get('ok') and _scope:
+        # 指数家数口径（上证+深证，不含北交所）优先；涨跌分布（含北交所）作对照
+        L.append('上涨**%d**家、下跌**%d**家、平盘**%d**家（合计%d只，**东财指数家数口径：上证＋深证，不含北交所**）；'
+                 '**上涨占比%.1f%%**，情绪面板：**%s**（%s）。' % (
+                     _scope['up'], _scope['down'], _scope['flat'], _scope['total'],
+                     _scope['up_ratio'], br.get('tone'), br.get('tone_note')))
+        L.append('对照（东财涨跌分布接口，**含北交所**）：涨%d/跌%d/平%d，合计%d只；差%d只即北交所家数。'
+                 '两套口径都保留，判断情绪一律看上面那套指数口径。' % (
+                     br['up'], br['down'], br['flat'], br['total'],
+                     br['total'] - _scope['total']))
+        L.append('口径来源：%s；%s' % (_scope.get('source') or '未核实', _scope.get('note') or ''))
+    elif br.get('ok'):
         _src = '东财指数涨跌平家数字段（上证/深证分市场）' if br.get('by_market') else '东财涨跌分布接口（两市合计）'
         L.append('上涨**%d**家、下跌**%d**家、平盘**%d**家（全市场%d只，%s）；**上涨占比%.1f%%**，'
                  '情绪面板：**%s**（%s）。' % (
@@ -350,7 +377,7 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                          br.get('limit_up_in_breadth') or 0, br.get('limit_down_in_breadth') or 0))
     else:
         L.append('上涨/下跌/平盘家数**未核实**（%s）。' % (br.get('note') or '东财口径入口不可达'))
-    L.append(amount_line(extra))
+    L.append(amount_line(extra, date_str))
     if br.get('ok') and br.get('limit_up_in_breadth') is not None:
         _lu_n = (extra.get('first_board') or {}).get('total')
         _cmp = ''
@@ -780,7 +807,9 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
 
     L.append(GATE.ask('ch6_龙虎榜解读', '第六章 龙虎榜及资金结构',
         '榜单资金结构说明什么：机构与游资谁在买、集中在哪条线、是否与主线一致',
-        evidence=dict(_ev, 全席位条数=len(extra.get('lhb') or []), 机构条数=len(extra.get('lhb_org') or []),
+        evidence=dict(_ev, 全席位条数=(extra.get('lhb_stat') or {}).get('全席位条目') or len(extra.get('lhb') or []),
+                      机构条数=(extra.get('lhb_stat') or {}).get('机构条目') or len(extra.get('lhb_org') or []),
+                      全席位只数=len(extra.get('lhb') or []), 机构只数=len(extra.get('lhb_org') or []),
                       榜单=[{'name': r.get('name'), '净买': r.get('net')} for r in (extra.get('lhb') or [])][:5]),
         hint='17:00 前取不到榜就写未核实，禁止用推测补；样本非全市场'))
 
@@ -1162,30 +1191,73 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
              '中午没提的异动（形态股、跌停扩散）也要点出来；不改写中午原文'))
 
     # ===== 十二、昨日竞价备选验证 =====
-    L.append('## 十二、昨日竞价备选验证')
+    L.append('## 十二、当日竞价备选验证')
     L.append('')
-    yd = extra.get('yday') or {}
-    if not yd.get('ok'):
-        L.append('**未核实**：未找到上一交易日竞价备选记录。')
+    # 口径订正（12-19）：验证的是**当日 09:25 竞价备选**，收盘即当日结账；
+    # 数据优先读 data/prep/auction_picks_<date>.json（我方竞价任务自动生成），缺失才回退 extra.yday。
+    _picks_doc = {}
+    _picks_path = sandbox.redirect(os.path.join(HERE, 'data', 'prep', 'auction_picks_%s.json' % date_str))
+    if _picks_path and os.path.exists(_picks_path):
+        try:
+            _picks_doc = json.load(open(_picks_path, encoding='utf-8'))
+        except Exception:
+            _picks_doc = {}
+    _pk = _picks_doc.get('picks') or []
+    if _pk:
+        L.append('口径：本节验证**当日 09:25 竞价结论里的备选排序**，用当日收盘结果结账（竞价在早盘，收盘即当日对账）。'
+                 '本次备选来源：%s。' % (_picks_doc.get('source') or '未注明'))
+        L.append('')
+        if _picks_doc.get('formal_conclusion'):
+            L.append('竞价正式结论：%s——备选只是优先观察顺序，不是买点。' % _picks_doc['formal_conclusion'])
+            L.append('')
+        for pk in _pk[:5]:
+            _op = ''
+            if pk.get('open') is not None:
+                _op = '开%.2f（%s）' % (pk['open'], pct(pk['open_pct']) if pk.get('open_pct') is not None else '—')
+            L.append('- 备选%d **%s**｜备选龙头 %s %s｜一字助攻%s%s' % (
+                pk.get('rank'), pk.get('sector'), b(pk.get('leader')), _op,
+                pk.get('one_word') or '未核实',
+                ('｜' + pk['follow']) if pk.get('follow') else ''))
+            if pk.get('auction_note'):
+                L.append('  - 竞价预期：%s。' % pk['auction_note'])
+            L.append('  - 收盘结账：%s → **%s**。' % (pk.get('close_result') or '未核实', pk.get('verdict') or '未判'))
+            if pk.get('cause'):
+                L.append('  - 归因：%s。' % pk['cause'])
+            if pk.get('lesson'):
+                L.append('  - 教训：%s。' % pk['lesson'])
+        if _picks_doc.get('outside'):
+            L.append('')
+            L.append(_picks_doc['outside'])
+        if _picks_doc.get('basis'):
+            L.append('')
+            L.append('口径说明：%s' % _picks_doc['basis'])
     else:
-        picks = yd.get('names') or []
-        out = extra.get('yday_outcome') or {}
-        byname = {v.get('name'): v for v in out.values() if isinstance(v, dict)}
-        if not picks:
-            if yd.get('none'):
-                L.append('上一交易日**无备选**（竞价判定写着无符合条件的备选），本节无标的可验证。')
-            else:
-                L.append('上一交易日备选**未核实**（报告存在，但未解析到备选条目；不推断为无备选）。')
+        yd = extra.get('yday') or {}
+        if not yd.get('ok'):
+            L.append('**未核实**：当日竞价备选文件缺失，且上一交易也无备选记录。')
         else:
-            for i, n in enumerate(picks[:3], 1):
-                v = byname.get(n) or {}
-                L.append('- 备选%d %s：今日%s。' % (i, b(n), pct(v.get('pct')) if v.get('pct') is not None else '**未核实**'))
-            L.append('- 排序对错：按当日结果复盘，强势兑现的排序正确，未兑现的写明原因（板块联动/情绪压制/个股自身）。')
+            picks = yd.get('names') or []
+            out = extra.get('yday_outcome') or {}
+            byname = {v.get('name'): v for v in out.values() if isinstance(v, dict)}
+            if not picks:
+                if yd.get('none'):
+                    L.append('上一交易日**无备选**（竞价判定写着无符合条件的备选），本节无标的可验证。')
+                else:
+                    L.append('备选**未核实**（报告存在，但未解析到备选条目；不推断为无备选）。')
+            else:
+                for i, n in enumerate(picks[:3], 1):
+                    v = byname.get(n) or {}
+                    L.append('- 备选%d %s：今日%s。' % (i, b(n), pct(v.get('pct')) if v.get('pct') is not None else '**未核实**'))
+                L.append('- 排序对错：按当日结果复盘，强势兑现的排序正确，未兑现的写明原因（板块联动/情绪压制/个股自身）。')
     L.append('')
 
-    L.append(GATE.ask('ch12_备选验证', '第十二章 昨日竞价备选验证',
+    L.append(GATE.ask('ch12_备选验证', '第十二章 当日竞价备选验证',
         '昨日备选排序对错归因：错在数据、错在判断，还是市场随机',
-        evidence=dict(_ev),
+        evidence=dict(_ev,
+                      备选来源=(_picks_doc.get('source') or '未注明') if _pk else '未取到当日竞价备选文件',
+                      备选结账=[{'排名':x.get('rank'),'板块':x.get('sector'),'龙头':x.get('leader'),
+                                '收盘结果':x.get('close_result'),'判定':x.get('verdict')} for x in _pk][:5],
+                      昨日备选_旧口径={'ok':(extra.get('yday') or {}).get('ok'),'names':(extra.get('yday') or {}).get('names')}),
         hint='只做归因，不改昨日结论'))
 
     # ===== 十三、四条结论 =====

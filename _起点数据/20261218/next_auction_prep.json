@@ -1,0 +1,531 @@
+{
+  "for_date": "2026-12-21",
+  "based_on_review_date": "2026-12-18",
+  "correction_applied": "2026-12-18收盘复盘正式版重跑：十四章逐章写满、十一章形态结账合并版、龙虎榜已发布补入；观察名单7组56只更新确认，结论放弃仓位0不变。",
+  "emotion": "退潮后修复延续但午后转弱、未确认反转：2026-12-18涨停50只、炸板17只、跌停12只、封板率约75%，上涨1607家、下跌3459家，上证指数涨0.10%、深证成指跌0.84%、创业板指跌1.19%，沪深成交约1.35万亿元；封死高度降到3板，首开股份5板未封收+6.59%。",
+  "mainline": "无完整可做主线、情绪主线抢筹助攻四条拦、仓位0：首开股份5日约+56.30%过第一条、房地产梯队第9天，但低位首板助攻仅1只、一字助攻0只、板块4只跌停；通信设备/消费电子梯队第3天、一字助攻1只（2板海能达），龙头5日未过50%、低位首板助攻仅1只；电力、半导体、装备制造三条过两条；海南自贸9只首板启动、三条过一条。装修建材已移出观察名单不恢复。",
+  "echelons": [
+    "海南自贸启动第2天观察，一字助攻0只",
+    "通信设备/消费电子梯队第4天观察，一字助攻1只（2板海能达）",
+    "电力/电网设备扩散第7天观察，一字助攻0只",
+    "半导体梯队第8天观察，一字助攻0只",
+    "房地产开发梯队第10天观察，一字助攻0只",
+    "装备制造梯队第10天降级保留观察，一字助攻0只",
+    "汽车零部件/整车梯队断裂第1天降级保留观察，一字助攻0只"
+  ],
+  "indices": [
+    {
+      "name": "上证指数",
+      "code": "000001",
+      "symbol": "sh000001"
+    },
+    {
+      "name": "深证成指",
+      "code": "399001",
+      "symbol": "sz399001"
+    },
+    {
+      "name": "创业板指",
+      "code": "399006",
+      "symbol": "sz399006"
+    }
+  ],
+  "groups": [
+    {
+      "title": "海南自贸启动第2天观察，一字助攻0只",
+      "sector": "海南自贸",
+      "stocks": [
+        {
+          "name": "康芝药业",
+          "code": "300086",
+          "limit_pct": 20,
+          "prior_close": 5.5,
+          "prior_state": "首板+20.09%，5日约+9.78%，组内身位最高",
+          "expectation": "20厘米首板后竞价承接；看板块一字助攻能否出现，盘中拉板不追"
+        },
+        {
+          "name": "海汽集团",
+          "code": "603069",
+          "limit_pct": 10,
+          "prior_close": 11.78,
+          "prior_state": "首板+9.99%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "凯撒旅业",
+          "code": "000796",
+          "limit_pct": 10,
+          "prior_close": 3.38,
+          "prior_state": "首板+10.10%炸板回封",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "海南发展",
+          "code": "002163",
+          "limit_pct": 10,
+          "prior_close": 6.75,
+          "prior_state": "首板+9.93%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "海峡股份",
+          "code": "002320",
+          "limit_pct": 10,
+          "prior_close": 5.69,
+          "prior_state": "首板+10.06%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "双成药业",
+          "code": "002693",
+          "limit_pct": 10,
+          "prior_close": 8.09,
+          "prior_state": "首板+10.07%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "海南海药",
+          "code": "000566",
+          "limit_pct": 10,
+          "prior_close": 3.78,
+          "prior_state": "首板+9.88%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "海马汽车",
+          "code": "000572",
+          "limit_pct": 10,
+          "prior_close": 3.5,
+          "prior_state": "首板+10.06%，5日约+24.11%组内最高",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "欣龙控股",
+          "code": "000955",
+          "limit_pct": 10,
+          "prior_close": 3.4,
+          "prior_state": "首板+10.03%炸板13次，封板质量差",
+          "expectation": "竞价承接，低开大面则海南组降级"
+        }
+      ]
+    },
+    {
+      "title": "通信设备/消费电子梯队第4天观察，一字助攻1只（2板海能达）",
+      "sector": "通信设备/消费电子",
+      "stocks": [
+        {
+          "name": "汇源通信",
+          "code": "000586",
+          "limit_pct": 10,
+          "prior_close": 12.39,
+          "prior_state": "3连板+10.04%炸板5次尾盘回封，5日约+32.51%",
+          "expectation": "4板竞价换手承接；弱转强须竞价抢筹上跳且一字助攻增至2只，一字加速不追"
+        },
+        {
+          "name": "国光电器",
+          "code": "002045",
+          "limit_pct": 10,
+          "prior_close": 13.46,
+          "prior_state": "3连板一字封死+9.97%，5日约+40.94%，同高度不计助攻",
+          "expectation": "4板一字打开换手承接；一字延续不追"
+        },
+        {
+          "name": "海能达",
+          "code": "002583",
+          "limit_pct": 10,
+          "prior_close": 10.25,
+          "prior_state": "2连板一字封死+9.98%，一字助攻1只",
+          "expectation": "3板竞价与一字助攻延续"
+        },
+        {
+          "name": "茂硕电源",
+          "code": "002660",
+          "limit_pct": 10,
+          "prior_close": 8.02,
+          "prior_state": "2连板+10.01% 09:30封板",
+          "expectation": "3板竞价承接"
+        },
+        {
+          "name": "东信和平",
+          "code": "002017",
+          "limit_pct": 10,
+          "prior_close": 18.46,
+          "prior_state": "首板+10.01%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "二六三",
+          "code": "002467",
+          "limit_pct": 10,
+          "prior_close": 7.73,
+          "prior_state": "收+3.76%修复，5日约+46.96%",
+          "expectation": "竞价承接与板块分化是否收敛"
+        },
+        {
+          "name": "美格智能",
+          "code": "002881",
+          "limit_pct": 10,
+          "prior_close": 40.13,
+          "prior_state": "收-6.78%首板后大跌",
+          "expectation": "竞价止跌，续跌则梯队降级"
+        },
+        {
+          "name": "广和通",
+          "code": "300638",
+          "limit_pct": 20,
+          "prior_close": 19.57,
+          "prior_state": "收-7.91%首板后大跌",
+          "expectation": "竞价止跌，续跌则梯队降级"
+        },
+        {
+          "name": "慧为智能",
+          "code": "920876",
+          "limit_pct": 30,
+          "prior_close": 17.39,
+          "prior_state": "收-9.62%首板后大跌",
+          "expectation": "竞价止跌，续跌则梯队降级"
+        }
+      ]
+    },
+    {
+      "title": "电力/电网设备扩散第7天观察，一字助攻0只",
+      "sector": "电力/电网设备",
+      "stocks": [
+        {
+          "name": "大连热电",
+          "code": "600719",
+          "limit_pct": 10,
+          "prior_close": 8.2,
+          "prior_state": "首板反包+10.07%炸板11次尾盘封，5日约+33.12%",
+          "expectation": "连板竞价承接与一字助攻能否出现；封板质量打折，盘中拉板不追"
+        },
+        {
+          "name": "华电辽能",
+          "code": "600396",
+          "limit_pct": 10,
+          "prior_close": 9.81,
+          "prior_state": "首板+9.98%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "露笑科技",
+          "code": "002617",
+          "limit_pct": 10,
+          "prior_close": 5.7,
+          "prior_state": "首板+10.04%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "梅雁吉祥",
+          "code": "600868",
+          "limit_pct": 10,
+          "prior_close": 2.6,
+          "prior_state": "首板+10.17%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "杭州热电",
+          "code": "605011",
+          "limit_pct": 10,
+          "prior_close": 18.68,
+          "prior_state": "低开反转冲板未封收+7.05%，振幅15.07%，成交约6.25亿元",
+          "expectation": "低开反转冲板未封，竞价看高开承接与能否弱转强封板，无一字助攻不追"
+        },
+        {
+          "name": "华菱线缆",
+          "code": "001208",
+          "limit_pct": 10,
+          "prior_close": 12.96,
+          "prior_state": "收+4.85%",
+          "expectation": "竞价跟随"
+        },
+        {
+          "name": "望变电气",
+          "code": "603191",
+          "limit_pct": 10,
+          "prior_close": 12.19,
+          "prior_state": "收+3.22%未站回13元，5日约-0.89%掉队",
+          "expectation": "竞价能否放量站回13元上方；无买点，非主线龙头"
+        },
+        {
+          "name": "新亚电缆",
+          "code": "001382",
+          "limit_pct": 10,
+          "prior_close": 15.4,
+          "prior_state": "高+8.11%收-0.90%冲高回落",
+          "expectation": "冲高回落大阴后竞价看止跌，低开续跌则电力组降级"
+        },
+        {
+          "name": "红相股份",
+          "code": "300427",
+          "limit_pct": 20,
+          "prior_close": 4.18,
+          "prior_state": "被提起公诉一字跌停-20.08%",
+          "expectation": "负反馈是否扩散，只观察不接"
+        }
+      ]
+    },
+    {
+      "title": "半导体梯队第8天观察，一字助攻0只",
+      "sector": "半导体",
+      "stocks": [
+        {
+          "name": "电科芯片",
+          "code": "600877",
+          "limit_pct": 10,
+          "prior_close": 14.16,
+          "prior_state": "3连板断板冲4板未封收+3.36%，成交约22.07亿元，5日约+34.73%，未站稳+5%",
+          "expectation": "竞价弱转强须抢筹上跳且板块现一字助攻；只观察龙头位，不作可交易龙头"
+        },
+        {
+          "name": "康强电子",
+          "code": "002119",
+          "limit_pct": 10,
+          "prior_close": 21.92,
+          "prior_state": "首板+9.98%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "诚邦股份",
+          "code": "603316",
+          "limit_pct": 10,
+          "prior_close": 14.41,
+          "prior_state": "地天板首板+10.00%，低-9.85%，振幅19.85%，成交约7.60亿元",
+          "expectation": "地天板首板后竞价看连板承接与半导体一字助攻能否出现，一字加速不追"
+        },
+        {
+          "name": "至纯科技",
+          "code": "603690",
+          "limit_pct": 10,
+          "prior_close": 21.25,
+          "prior_state": "首板+9.99%午后封板",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "大为股份",
+          "code": "002213",
+          "limit_pct": 10,
+          "prior_close": 22.18,
+          "prior_state": "收+6.58%未封",
+          "expectation": "竞价跟随"
+        },
+        {
+          "name": "上海贝岭",
+          "code": "600171",
+          "limit_pct": 10,
+          "prior_close": 25.01,
+          "prior_state": "低开高走收+5.93%，低-6.48%，振幅12.75%，成交约23.41亿元",
+          "expectation": "低开高走反转后竞价看抢筹延续与半导体一字助攻，盘中拉升不作买点"
+        },
+        {
+          "name": "矽电股份",
+          "code": "301629",
+          "limit_pct": 20,
+          "prior_close": 191.65,
+          "prior_state": "收-4.12%",
+          "expectation": "竞价止跌"
+        },
+        {
+          "name": "汇顶科技",
+          "code": "603160",
+          "limit_pct": 10,
+          "prior_close": 56.95,
+          "prior_state": "高+5.15%收-1.32%冲高回落",
+          "expectation": "冲高回落后竞价看止跌，续弱则半导体扩散降级"
+        }
+      ]
+    },
+    {
+      "title": "房地产开发梯队第10天观察，一字助攻0只",
+      "sector": "房地产开发",
+      "stocks": [
+        {
+          "name": "首开股份",
+          "code": "600376",
+          "limit_pct": 10,
+          "prior_close": 3.72,
+          "prior_state": "4连板断板冲5板炸板7次收+6.59%，5日约+56.30%过第一条",
+          "expectation": "断板竞价承接与板块一字助攻能否出现；无助攻不按主线做"
+        },
+        {
+          "name": "粤宏远Ａ",
+          "code": "000573",
+          "limit_pct": 10,
+          "prior_close": 5.07,
+          "prior_state": "2连板+9.98%炸板回封",
+          "expectation": "3板竞价承接"
+        },
+        {
+          "name": "电子城",
+          "code": "600658",
+          "limit_pct": 10,
+          "prior_close": 4.31,
+          "prior_state": "低开反包首板+9.95%，振幅15.56%，成交约4.85亿元",
+          "expectation": "低开反包首板后竞价看连板承接，房地产一字助攻0只且跌停未收敛不按主线做"
+        },
+        {
+          "name": "广宇集团",
+          "code": "002133",
+          "limit_pct": 10,
+          "prior_close": 2.63,
+          "prior_state": "收-2.23%",
+          "expectation": "竞价止跌"
+        },
+        {
+          "name": "绿地控股",
+          "code": "600606",
+          "limit_pct": 10,
+          "prior_close": 0.98,
+          "prior_state": "跌停-10.09%",
+          "expectation": "负反馈是否收敛"
+        },
+        {
+          "name": "金科股份",
+          "code": "000656",
+          "limit_pct": 10,
+          "prior_close": 0.51,
+          "prior_state": "一字跌停-10.53%",
+          "expectation": "负反馈是否收敛"
+        }
+      ]
+    },
+    {
+      "title": "装备制造梯队第10天降级保留观察，一字助攻0只",
+      "sector": "装备制造",
+      "stocks": [
+        {
+          "name": "巨轮智能",
+          "code": "002031",
+          "limit_pct": 10,
+          "prior_close": 5.57,
+          "prior_state": "首板+10.08%，5日约+21.35%",
+          "expectation": "首板群连板与一字助攻能否出现"
+        },
+        {
+          "name": "神驰机电",
+          "code": "603109",
+          "limit_pct": 10,
+          "prior_close": 17.92,
+          "prior_state": "首板+10.01%炸板回封",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "华东数控",
+          "code": "002248",
+          "limit_pct": 10,
+          "prior_close": 10.37,
+          "prior_state": "首板+9.97%",
+          "expectation": "首板后能否连板"
+        },
+        {
+          "name": "兰石重装",
+          "code": "603169",
+          "limit_pct": 10,
+          "prior_close": 6.57,
+          "prior_state": "炸板收+7.00%未封",
+          "expectation": "竞价承接与能否反包封板"
+        },
+        {
+          "name": "华之杰",
+          "code": "603400",
+          "limit_pct": 10,
+          "prior_close": 41.73,
+          "prior_state": "收+6.29%未封，5日约+34.53%",
+          "expectation": "竞价承接"
+        },
+        {
+          "name": "鸣志电器",
+          "code": "603728",
+          "limit_pct": 10,
+          "prior_close": 62.64,
+          "prior_state": "收-5.80%冲3板失败旧核心走弱",
+          "expectation": "竞价止跌，续跌则梯队降级"
+        },
+        {
+          "name": "华新精科",
+          "code": "603370",
+          "limit_pct": 10,
+          "prior_close": 34.16,
+          "prior_state": "收-6.79%旧核心走弱",
+          "expectation": "竞价止跌"
+        },
+        {
+          "name": "兆威机电",
+          "code": "003021",
+          "limit_pct": 10,
+          "prior_close": 101.84,
+          "prior_state": "收-6.57%旧核心走弱",
+          "expectation": "竞价止跌"
+        }
+      ]
+    },
+    {
+      "title": "汽车零部件/整车梯队断裂第1天降级保留观察，一字助攻0只",
+      "sector": "汽车零部件/整车",
+      "stocks": [
+        {
+          "name": "千里科技",
+          "code": "601777",
+          "limit_pct": 10,
+          "prior_close": 7.24,
+          "prior_state": "收-2.95%大面，5日约+24.61%",
+          "expectation": "竞价止跌与梯队重新出现涨停；再无涨停且续跌即移出"
+        },
+        {
+          "name": "天龙股份",
+          "code": "603266",
+          "limit_pct": 10,
+          "prior_close": 16.26,
+          "prior_state": "竞价一字打开收+5.11%炸板，不算封死一字",
+          "expectation": "竞价承接"
+        },
+        {
+          "name": "迪生力",
+          "code": "603335",
+          "limit_pct": 10,
+          "prior_close": 5.46,
+          "prior_state": "收+3.61%",
+          "expectation": "竞价跟随"
+        },
+        {
+          "name": "襄阳轴承",
+          "code": "000678",
+          "limit_pct": 10,
+          "prior_close": 18.68,
+          "prior_state": "收+1.19%",
+          "expectation": "竞价跟随"
+        },
+        {
+          "name": "北特科技",
+          "code": "603009",
+          "limit_pct": 10,
+          "prior_close": 71.87,
+          "prior_state": "跌停-10.01%",
+          "expectation": "负反馈是否收敛"
+        },
+        {
+          "name": "秦安股份",
+          "code": "603758",
+          "limit_pct": 10,
+          "prior_close": 9.29,
+          "prior_state": "开+9.62%收-3.93%大面",
+          "expectation": "近涨停开盘大面后竞价看止跌，低开续跌确认汽车梯队断裂移出"
+        },
+        {
+          "name": "铁流股份",
+          "code": "603926",
+          "limit_pct": 10,
+          "prior_close": 24.73,
+          "prior_state": "收-4.96%",
+          "expectation": "竞价止跌"
+        }
+      ]
+    }
+  ],
+  "overnight_notes": [
+    "周末隔夜消息12月21日08:30竞价前简报现查：美股与费半、海南自贸政策后续、观察名单龙头助攻公司公告。",
+    "首开股份、电科芯片、汇源通信、千里科技、鸣志电器已发异动澄清或风险提示，竞价看负反馈是否扩散。",
+    "红相股份被提起公诉一字跌停，电力组先看负反馈；望变电气未站回13元、无买点。",
+    "买点仍只认竞价抢筹弱转强加一字助攻2只以上，盘中拉板与一字加速不追。"
+  ]
+}

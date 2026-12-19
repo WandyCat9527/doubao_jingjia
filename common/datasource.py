@@ -1308,42 +1308,72 @@ if __name__ == '__main__':
 
 
 
-def em_lhb(date_str, page_size=60, org=False):
-    """龙虎榜（东财数据中心）。
+def em_lhb_count(date_str, org=False):
+    """龙虎榜原始条目数（东财 result.count，未去重）。
+
+    为什么要单独取：报告口径有"条"和"只"两种——对端说"全席位 83 条"，那是明细条目数；
+    同一只股票可因多个上榜原因出现多条，我们去重后是"只数"。两个数都给，避免对不上账。
+    """
+    name = 'RPT_ORGANIZATION_TRADE_DETAILS' if org else 'RPT_DAILYBILLBOARD_DETAILSNEW'
+    url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?pageSize=1&pageNumber=1'
+           '&reportName=%s&columns=ALL&source=WEB&client=WEB&filter=%s'
+           % (name, urllib.parse.quote("(TRADE_DATE='%s')" % date_str)))
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'},
+                        retries=2, timeout=12)
+        if isinstance(raw, dict):
+            return None
+        return ((json.loads(raw).get('result') or {}) or {}).get('count')
+    except Exception:
+        return None
+
+
+def em_lhb(date_str, page_size=500, org=False, max_pages=6):
+    """龙虎榜（东财数据中心，分页取全）。
 
     org=False → 全席位明细（RPT_DAILYBILLBOARD_DETAILSNEW），返回每只股票的龙虎榜净买额；
     org=True  → 机构专用统计（RPT_ORGANIZATION_TRADE_DETAILS），只含机构席位。
+
+    2026-12-19 修复：原来 page_size=60 且只取第 1 页、调用方再截断成 50/30，
+    导致 12-18 全席位只有 50 条（对端同日 83 条）。现改为分页取全，不截断。
     返回 [{'code','name','net','buy','sell','chg','explain'}]，按净买额降序；失败返回 []。
     """
     name = 'RPT_ORGANIZATION_TRADE_DETAILS' if org else 'RPT_DAILYBILLBOARD_DETAILSNEW'
-    url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?pageSize=%d&pageNumber=1'
-           '&reportName=%s&columns=ALL&source=WEB&client=WEB'
-           '&sortColumns=TRADE_DATE&sortTypes=-1&filter=%s'
-           % (page_size, name, urllib.parse.quote("(TRADE_DATE='%s')" % date_str)))
-    try:
-        raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'},
-                        retries=3, timeout=15)
-        if isinstance(raw, dict):
-            return []
-        rows = ((json.loads(raw).get('result') or {}) or {}).get('data') or []
-    except Exception:
-        return []
+    flt = urllib.parse.quote("(TRADE_DATE='%s')" % date_str)
     out, seen = [], set()
-    for r in rows:
-        code = str(r.get('SECURITY_CODE') or '').zfill(6)
-        if not code or code in seen:
-            continue
-        seen.add(code)
-        net = r.get('NET_BUY_AMT') if org else r.get('BILLBOARD_NET_AMT')
-        out.append({
-            'code': code, 'name': (r.get('SECURITY_NAME_ABBR') or '').strip(),
-            'net': net,
-            'buy': r.get('SUM_BUY_AMT') if not org else r.get('BUY_AMT'),
-            'sell': r.get('SUM_SELL_AMT') if not org else r.get('SELL_AMT'),
-            'chg': r.get('CHANGE_RATE'),
-            'explain': (r.get('EXPLANATION') or '').strip(),
-        })
-    out.sort(key=lambda x: -(x['net'] or 0))
+    for page in range(1, max_pages + 1):
+        url = ('https://datacenter-web.eastmoney.com/api/data/v1/get?pageSize=%d&pageNumber=%d'
+               '&reportName=%s&columns=ALL&source=WEB&client=WEB'
+               '&sortColumns=TRADE_DATE&sortTypes=-1&filter=%s'
+               % (page_size, page, name, flt))
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'},
+                            retries=3, timeout=15)
+            if isinstance(raw, dict):
+                break
+            js = json.loads(raw)
+            rows = ((js.get('result') or {}) or {}).get('data') or []
+        except Exception:
+            break
+        if not rows:
+            break
+        for r in rows:
+            code = str(r.get('SECURITY_CODE') or '').zfill(6)
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            net = r.get('NET_BUY_AMT') if org else r.get('BILLBOARD_NET_AMT')
+            out.append({
+                'code': code, 'name': (r.get('SECURITY_NAME_ABBR') or '').strip(),
+                'net': net,
+                'buy': r.get('SUM_BUY_AMT') if not org else r.get('BUY_AMT'),
+                'sell': r.get('SUM_SELL_AMT') if not org else r.get('SELL_AMT'),
+                'chg': r.get('CHANGE_RATE'),
+                'explain': (r.get('EXPLANATION') or '').strip(),
+            })
+        if len(rows) < page_size:
+            break
+    out.sort(key=lambda x: -(x.get('net') or 0))
     return out
 
 

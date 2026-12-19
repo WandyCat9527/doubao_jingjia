@@ -278,6 +278,23 @@ def tencent_kline(code, count=40):
 _KLINE_CACHE = {}
 
 
+def is_trade_day(date_str):
+    """当日是否交易日（周末/节假日判 False）。
+
+    做法：取上证指数最近几根日K，最后一根的 date 等于 date_str 才算交易日。
+    为什么需要：定时任务 `* * 1-5` 只挡周末，挡不了春节/国庆等休市日；
+    非交易日跑收盘复盘会拿不到三池、还可能把旧数据写进当日文件。
+    """
+    try:
+        bars = sina_kline('sh000001', datalen=5, use_cache=False) or []
+    except Exception:
+        return None   # 取不到不下结论（返回 None 表示未核实，调用方自行决定）
+    if not bars:
+        return None
+    last = str(bars[-1].get('date') or '')[:10]
+    return last == str(date_str)[:10]
+
+
 def sina_kline(code, datalen=40, use_cache=True):
     """
     新浪日K（规格文档指定源，不复权）。

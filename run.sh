@@ -1,6 +1,7 @@
 #!/bin/bash
 # A股竞价系统 一键运行入口
 # 用法：
+#   bash run.sh close  [YYYY-MM-DD]        # 17:43 收盘复盘一键：引擎取数 → 出十四章报告并发邮件（定时用这条）
 #   bash run.sh review [YYYY-MM-DD]        # 复盘引擎（文档规格）：生成分析结果 + 实时预备文件（推荐）
 #   bash run.sh review2 [YYYY-MM-DD]       # 同 review，保留别名兼容
 #   bash run.sh review-report YYYY-MM-DD   # 生成文字收盘复盘报告（十二章口径：2026-12-18 定版十四章）
@@ -15,10 +16,26 @@
 #   bash run.sh newhigh [YYYY-MM-DD] [--init]  # 百日新高池：破100日新高进池、回撤>10%踢出
 set -e
 cd "$(dirname "$0")"
+_date_now() { date '+%Y-%m-%d %H:%M:%S'; }
 ACTION=$1
 DATE=${3:-$(date +%F)}
 
 case "$ACTION" in
+  close)
+    # 收盘复盘一键（用户 2026-12-19 定版 17:43 跑）：引擎先取数出 analysis/prep，再出报告并发邮件。
+    # 为什么定 17:43：龙虎榜 17:00 才全量发布，15:05 跑只能拿到部分榜单（12-18 实测 50/30 条，全量 83/48）。
+    _d="${2:-$(date +%F)}"
+    echo "[close] $(_date_now) 开始 日期=$_d"
+    set +e
+    python3 -m common.close_guard "$_d"
+    _g=$?
+    set -e
+    if [ "$_g" = "3" ]; then echo "[close] $_(_date_now) 非交易日，跳过"; exit 0; fi
+    python3 review_engine.py --date "$_d"
+    echo "[close] $(_date_now) 引擎完成，出报告"
+    python3 review_report.py --date "$_d"
+    echo "[close] $(_date_now) 全部完成"
+    ;;
   review|review2)
     python3 review_engine.py --date "${2:-$(date +%F)}"
     ;;
@@ -64,7 +81,7 @@ case "$ACTION" in
     python3 archive_old.py $2
     ;;
   *)
-    echo "用法: bash run.sh {review|review2|review-report|overnight|warm|watch|sample|collect|report|noon|newhigh|judge|flow|archive} [参数] [YYYY-MM-DD]"
+    echo "用法: bash run.sh {close|review|review2|review-report|overnight|warm|watch|sample|collect|report|noon|newhigh|judge|flow|archive} [参数] [YYYY-MM-DD]"
     exit 1
     ;;
 esac

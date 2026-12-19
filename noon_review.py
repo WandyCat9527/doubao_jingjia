@@ -199,6 +199,16 @@ def collect(date_str, replay):
                          'pct': round((hd['close'] / prev - 1) * 100, 2) if prev else None,
                          'prev_close': prev, 'high': hd['high'], 'low': hd['low']}
 
+    # 新浪全市场快照：换手率(turnoverratio)/成交额/流通市值，一次抓全（分工：换手＝新浪行情）
+    sina_map = {}
+    if not replay:
+        try:
+            snap = ds.all_market_snapshot(max_pages=60)
+            if isinstance(snap, list):
+                sina_map = {str(r.get('code')): r for r in snap if r.get('code')}
+        except Exception:
+            sina_map = {}
+
     # 观察股 11:30 行情
     watch = []
     for g in prep.get('groups') or []:
@@ -245,6 +255,7 @@ def collect(date_str, replay):
         'lu': lu or [], 'lu_tot': lu_tot, 'lb': lb or [], 'lb_tot': lb_tot,
         'ld': ld or [], 'ld_tot': ld_tot,
         'prices': prices,
+        'sina_map': sina_map,
         'errors': [x for x in (e1, e2, e3) if x],
     }
 
@@ -252,28 +263,30 @@ def collect(date_str, replay):
 # ---------------- 分析 ----------------
 
 def stock_noon_state(rec, px, prior_close):
-    """个股 11:30 状态与中午评价。"""
+    """个股 11:30 状态（只给事实：涨停/炸板/红绿盘、涨跌幅、开盘涨幅）。
+
+    评价（超预期/符合预期/低于预期）由模型判定（判定点 n4），脚本不再预设。
+    """
     if not px or not px.get('price') or not prior_close:
-        return {'state': '未核实', 'chg': None, 'judge': '未核实'}
+        return {'state': '未核实', 'chg': None, 'open_pct': None}
     chg = round((px['price'] / prior_close - 1) * 100, 2)
     lp = limit_pct(rec.get('code'), rec.get('name'))
     up = round(prior_close * (1 + lp / 100), 2)
     dn = round(prior_close * (1 - lp / 100), 2)
     lbc = int((rec.get('prior_state') or {}).get('连板数') or rec.get('lbc') or 1)
     if near(px['price'], up):
-        state = '涨停封板' if lbc > 1 else '涨停'
-        judge = '超预期' if lbc >= 1 else '符合预期'
+        state = '涨停封板（%d板）' % lbc if lbc > 1 else '涨停'
     elif near(px['price'], dn):
-        state, judge = '跌停', '低于预期'
+        state = '跌停'
     elif px.get('high') and near(px['high'], up):
-        state, judge = '冲板失败/炸板', '低于预期' if chg < 3 else '符合预期'
+        state = '冲板失败/炸板'
     elif chg >= 7:
-        state, judge = '大涨未封', '超预期'
+        state = '大涨未封'
     elif chg >= 0:
-        state, judge = '红盘承接', '符合预期'
+        state = '红盘'
     else:
-        state, judge = '绿盘走弱', '低于预期'
-    return {'state': state, 'chg': chg, 'judge': judge,
+        state = '绿盘'
+    return {'state': state, 'chg': chg,
             'open_pct': round((px['open'] / prior_close - 1) * 100, 2) if px.get('open') else None}
 
 
@@ -423,6 +436,39 @@ def _secs(t):
         return None
 
 
+def reversal_facts(code, date_str, px=None):
+    """反转股核查（分工：东财分时给振幅、低点、均价线承接）。
+
+    东财分时优先（ds.em_trends），算：上午振幅%、上午最低价与出现时间、收盘前价格在均价线上方的时间占比。
+    东财分时不可达时降级新浪 30 分钟K：振幅与低点可给，**均价线为近似（量额粗算）**并明确标注。
+    """
+    tf = ds.em_trends(code, date_str)
+    if tf:
+        prices = [x['price'] for x in tf if x.get('price')]
+        avgs = [x.get('avg') for x in tf if x.get('avg')]
+        if prices:
+            hi, lo = max(prices), min(prices)
+            lo_t = next((x['time'] for x in tf if x.get('price') == lo), None)
+            above = sum(1 for x in tf if x.get('avg') and x.get('price') and x['price'] >= x['avg'])
+            tot = sum(1 for x in tf if x.get('avg'))
+            return {'source': '东财分时', '振幅%': round((hi / lo - 1) * 100, 2) if lo else None,
+                    '上午高点': hi, '上午低点': lo, '低点时间': (lo_t or '')[11:16] if lo_t else None,
+                    '均价': round(sum(avgs) / len(avgs), 2) if avgs else None,
+                    '价格在均价上方占比%': round(above / tot * 100, 1) if tot else None,
+                    '均价口径': '东财分时均价线（逐时点成交量加权）'}
+    hd = half_day(ds.to_market_code(code), date_str)
+    if not hd:
+        return {'source': '未核实', 'note': '东财分时与新浪30分钟K均未取到'}
+    amt = (px or {}).get('amount')
+    out = {'source': '新浪30分钟K（东财分时不可达，降级）',
+           '振幅%': round((hd['high'] / hd['low'] - 1) * 100, 2) if hd.get('low') else None,
+           '上午高点': hd.get('high'), '上午低点': hd.get('low'), '低点时间': '未核实',
+           '均价': None, '价格在均价上方占比%': None,
+           '均价口径': '未核实——东财分时（push2/push2his）本机 503，30分钟K 无法还原逐笔均价线，'
+                     '只能用当日成交额/成交量粗算全天均价，不冒充承接结论'}
+    return out
+
+
 def kline_ctx(codes, date_str):
     """批量取20日K，算5日均量、20日高（不含当日）、当日开盘对前收。
 
@@ -444,9 +490,14 @@ def kline_ctx(codes, date_str):
         vols = [b['volume'] for b in hist[-5:] if b.get('volume')]
         highs = [b['high'] for b in hist[-20:] if b.get('high')]
         last = hist[-1]
+        pct5 = None
+        if len(hist) >= 6:
+            base = hist[-6]['close'] if hist[-6].get('close') else None
+            if base:
+                pct5 = round((last['close'] / base - 1) * 100, 2)
         return c, {'vol5': (sum(vols) / len(vols)) if vols else None,
                    'high20': max(highs) if highs else None,
-                   'prev_close': last['close']}
+                   'prev_close': last['close'], 'pct5': pct5}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         for c, v in ex.map(one, list(codes)):
@@ -465,6 +516,7 @@ def pattern_facts(coll, rows, prev_ana, date_str):
     lb = coll.get('lb') or []
     codes = list({str(x.get('code')) for x in lu + lb if x.get('code')})
     kx = kline_ctx(codes, date_str)
+    sina_map = coll.get('sina_map') or {}
     q = ds.sina_quotes(codes) or {}
     qmap = {str(k): v for k, v in q.items()} if isinstance(q, dict) else {}
     prev_pool = {}
@@ -499,7 +551,12 @@ def pattern_facts(coll, rows, prev_ana, date_str):
             '首封': x.get('first_seal'), '最后封板': x.get('last_seal'),
             '打开跨度分钟': round(((_secs(x.get('last_seal')) or 0) - (_secs(x.get('first_seal')) or 0)) / 60.0, 1)
                        if x.get('last_seal') and x.get('first_seal') else None,
-            '封单额': x.get('seal_fund'), '换手%': x.get('turnover'), '成交额': x.get('amount'),
+            '封单额': x.get('seal_fund'),
+            '换手%（新浪）': (sina_map.get(c) or {}).get('turnover'),
+            '换手%（东财池字段·互校）': x.get('turnover'),
+            '成交额': (sina_map.get(c) or {}).get('amount') or x.get('amount'),
+            '5日涨幅%（新浪日K）': k.get('pct5'),
+            '反转分时': reversal_facts(c, date_str),
             '当日涨幅%': chg, '开盘低于前收2%': low_open,
             '半日量/5日均量': ratio, '收盘价距20日高%': pos20,
             '昨日涨停': c in prev_pool, '昨日板数': (prev_pool.get(c) or {}).get('lbc'),
@@ -535,6 +592,66 @@ def pattern_facts(coll, rows, prev_ana, date_str):
 GATE = None
 
 
+def noon_announcements(prep, date_str, prev_ana=None):
+    """上午盘中公告核实（分工：大模型现查的活，脚本先把事实抓齐）。
+
+    源：东财个股公告（np-anotice）＋巨潮补充互证，窗口＝当日 09:15~11:30。
+    只留异动/风险提示/监管函/问询/立案/留置四类；标题去股票名前缀后跨源去重。
+    复用 overnight 的同一套实现，保证隔夜与中午口径一致。
+    """
+    try:
+        import overnight as ov
+    except Exception as e:
+        return {'ok': False, 'note': '公告模块不可用：%s' % e, 'items': []}
+    stocks = ov.build_watchlist(prep or {}, prev_ana or {})
+    if not stocks:
+        return {'ok': False, 'note': '观察单为空，公告无对象', 'items': []}
+    since = datetime.datetime.strptime(date_str + ' 09:15:00', '%Y-%m-%d %H:%M:%S')
+    until = datetime.datetime.strptime(date_str + ' 11:30:00', '%Y-%m-%d %H:%M:%S')
+    now = datetime.datetime.now()
+    if now < until:
+        until = now
+    em = ov.fetch_announcements(stocks, since, until) or []
+    cn = ov.fetch_cninfo_announcements(stocks, since, until) or []
+
+    def norm(a):
+        return (a.get('code'), re.sub(r'^[^:：]{1,10}[:：]', '', (a.get('title') or '').strip()))
+
+    have = set(norm(a) for a in em)
+    uniq = [a for a in cn if norm(a) not in have]
+    items = sorted(em + uniq, key=lambda x: x.get('time') or '', reverse=True)
+    return {'ok': True, 'items': items, '东财': len(em), '巨潮': len(cn),
+            '巨潮独有': len(uniq), '窗口': '09:15~11:30'}
+
+
+def _watch_fact(rec, px, st):
+    """观察股中午事实（不含评价）：涨跌幅、涨跌停价、是否触板、是否封住、开盘涨幅、上午高低、换手。"""
+    prior = rec.get('prior_close')
+    lp = limit_pct(rec.get('code'), rec.get('name'))
+    up = round(prior * (1 + lp / 100), 2) if prior else None
+    dn = round(prior * (1 - lp / 100), 2) if prior else None
+    hi = (px or {}).get('high')
+    touched_up = bool(up and hi and hi >= up - 0.005)
+    sealed = bool(up and (px or {}).get('price') and abs((px or {}).get('price') - up) < 0.005)
+    touched_dn = bool(dn and (px or {}).get('low') and (px or {}).get('low') <= dn + 0.005)
+    bits = []
+    if sealed:
+        bits.append('封住涨停')
+    elif touched_up:
+        bits.append('触板未封')
+    elif touched_dn:
+        bits.append('触及跌停')
+    if (px or {}).get('open') and prior:
+        bits.append('开盘%+.2f%%' % ((px['open'] / prior - 1) * 100))
+    if hi and (px or {}).get('low') and (px or {}).get('low'):
+        bits.append('上午振幅%.2f%%' % ((hi / px['low'] - 1) * 100))
+    return {'name': rec.get('name'), 'code': rec.get('code'), '涨跌幅%': st.get('chg'),
+            '状态': st.get('state'), '触板': touched_up, '封住': sealed, '触及跌停': touched_dn,
+            '开盘涨幅%': st.get('open_pct'),
+            '上午高': hi, '上午低': (px or {}).get('low'), '涨停价': up, '跌停价': dn,
+            '事实': '、'.join(bits) if bits else '无异常'}
+
+
 def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=None, pattern=None):
     global GATE
     dt = datetime.datetime.strptime(coll['date'], '%Y-%m-%d')
@@ -556,6 +673,20 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     L.append('- ' + emo_txt)
     L.append('- ' + sp_txt)
     L.append('- 同花顺校验（只对照、不改主口径）：%s。' % ths_cross_text(coll, rows))
+    _ann = coll.get('announcements') or {}
+    if _ann.get('ok'):
+        if _ann.get('items'):
+            L.append('- 上午公告核实（东财%d条、巨潮%d条，巨潮独有%d条；窗口%s）：' % (
+                _ann.get('东财', 0), _ann.get('巨潮', 0), _ann.get('巨潮独有', 0), _ann.get('窗口')))
+            for a in _ann['items'][:8]:
+                L.append('  · %s %s %s（%s%s）' % (
+                    a.get('time', '')[:16], b(a.get('stock') or ''), a.get('title'),
+                    a.get('source') or '东财公告', '·风险类' if a.get('risk') else ''))
+        else:
+            L.append('- 上午公告核实：观察名单无新增异动/风险提示/监管类公告（东财%d条、巨潮%d条均无命中）。' % (
+                _ann.get('东财', 0), _ann.get('巨潮', 0)))
+    else:
+        L.append('- 上午公告核实：**未核实**（%s）。' % (_ann.get('note') or '公告源不可达'))
     phase = '未核实'
     if prev_emo:
         p_lu, p_ld = prev_emo.get('涨停家数') or 0, prev_emo.get('跌停家数') or 0
@@ -565,7 +696,8 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
             phase = '退潮加深'
         else:
             phase = '分化、未确认反转'
-    L.append('- 脚本口径（只作对照）：%s（涨停%d/炸板%d/跌停%d，封板率%s）。' % (
+    L.append('- 规则阈值对照（不是结论，只给模型参照）：按"涨停≥昨日且跌停≤昨日"机械比对落在「%s」；'
+             '今日涨停%d/炸板%d/跌停%d，封板率%s。' % (
         b(phase), E['lu'], E['lb'], E['ld'], ('%.0f%%' % E['seal']) if E['seal'] else '未核实'))
     L.append('')
     L.append(GATE.ask('n1_情绪定性', '一、情绪与空间板',
@@ -620,11 +752,27 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
                 L.append('  %s' % it['detail'])
         L.append('  - 口径：形态只判地位与观察优先级，不产生买点；判定依据为上文判据包，证据不足即写未核实。')
     else:
-        L.append('- 形态**待判定**：判据包已生成（%s），未注入判定结果，本次不出结论。' % os.path.basename(fp_facts))
+        _brief = [{'name': f.get('name'), '板数': f.get('lbc'), '炸板次数': f.get('炸板次数'),
+                   '首封': f.get('首封'), '打开跨度分钟': f.get('打开跨度分钟'),
+                   '封单额': f.get('封单额'), '换手%（新浪）': f.get('换手%（新浪）'),
+                   '半日量/5日均量': f.get('半日量/5日均量'),
+                   '5日涨幅%（新浪日K）': f.get('5日涨幅%（新浪日K）'),
+                   '收盘价距20日高%': f.get('收盘价距20日高%'),
+                   '反转分时': (f.get('反转分时') or {}).get('source')}
+                  for f in (facts.get('涨停股') or [])[:15]]
+        L.append(GATE.ask('n3_形态三梯队11类', '三、形态',
+            '按方法文档的形态三梯队11类逐项定性：先分类（首板/连板加速/卡位/传承/反包/凹字/'
+            '天量换手/平台突破/首阴反包/断板修复/其他），再给每只的形态名与理由，最后给观察优先级；'
+            '证据不足的写未核实，不许硬套。',
+            evidence={'date': date_str, '判据包': os.path.basename(fp_facts),
+                      '候选': _brief,
+                      '口径': '形态只判地位与观察优先级，不产生买点'},
+            hint='逐只给"形态名＋依据"，不要只写板块；凹字/天量/平台突破必须引封板时序与量能数字'))
     L.append('')
 
     # 四、昨日观察单核对
     L.append('四、昨日观察单核对')
+    watch_facts = []
     prep_groups = coll['prep'].get('groups') or []
     if not prep_groups:
         L.append('- 当日预备文件缺失或板块为空，逐组核对未核实（不编造）。')
@@ -635,15 +783,24 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
         L.append('- %s（梯队%s天，一字助攻%d只%s）' % (
             b(sector), (r or {}).get('echelon_days') or g.get('_detail', {}).get('梯队', '未核实'),
             (ow or {}).get('tot', 0), ('：' + ow['detail']) if ow and ow.get('detail') else ''))
-        stats = {'超预期': 0, '符合预期': 0, '低于预期': 0, '未核实': 0}
         for s in g.get('stocks') or []:
             px = coll['prices'].get(s['code'])
             st = stock_noon_state(s, px, s.get('prior_close'))
-            stats[st['judge']] = stats.get(st['judge'], 0) + 1
-            L.append('  · %s %s（%s，竞价期望%s）' % (
-                b(s['name']), pct(st['chg']), st['state'], s.get('expectation') or '未核实'))
-        L.append('  本组小结：%s。' % b('超预期%d只、符合%d只、低于%d只、未核实%d只' % (
-            stats['超预期'], stats['符合预期'], stats['低于预期'], stats['未核实'])))
+            _fact = _watch_fact(s, px, st)
+            watch_facts.append(dict(_fact, 板块=sector))
+            _chg = pct(st['chg']) if st.get('chg') is not None else '行情未核实'
+            _st = st.get('state') if st.get('state') != '未核实' else '状态未核实'
+            L.append('  · %s %s｜%s（%s；竞价期望%s）' % (
+                b(s['name']), _chg, _st, _fact['事实'], s.get('expectation') or '未核实'))
+    if watch_facts:
+        L.append(GATE.ask('n4_观察单评价', '四、昨日观察单核对',
+            '逐只判 超预期/符合预期/低于预期 并给一句理由；再按组小结（超预期几只、符合几只、'
+            '低于几只、未核实几只）。判断依据只看本章事实列与竞价期望，不许拿收盘结果倒推。',
+            evidence={'date': date_str, '口径': '脚本只给事实（11:30价、涨跌幅、是否触板、开盘涨幅、'
+                                              '上午高低、换手）；评价由模型给，脚本不预设超预期',
+                      '观察单事实': watch_facts[:40],
+                      '竞价结论': auction_head},
+            hint='评价要落到"相对竞价期望"上；触板未封与封住要分开说；未核实就写未核实'))
     L.append('')
 
     # 五、助攻
@@ -689,26 +846,40 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     for g in prep_groups:
         for s in (g.get('stocks') or []):
             st = stock_noon_state(s, coll['prices'].get(s['code']), s.get('prior_close'))
-            if st['judge'] == '超预期':
-                sup.append((s['name'], st['chg'], st['state']))
-    L.append('- 个股超预期：%s；只观察不追盘中板。' % (
+            _fx = _watch_fact(s, coll['prices'].get(s['code'], {}), st)
+            if _fx['封住'] or _fx['触板'] or (_fx['涨跌幅%'] or 0) >= 3:
+                sup.append((s['name'], st['chg'], _fx['事实']))
+    L.append('- 个股显强（事实口径，不是评价）：%s；只观察不追盘中板。' % (
         '、'.join('%s（%s，%s）' % (b(n), pct(c), stt) for n, c, stt in sup[:5]) if sup else '无'))
     L.append('- 符合预期承接：逐组核对中的红盘股，看能否延续到收盘。')
     low_boards = [g.get('sector') for g in prep_groups
                   if r_of(rows, g.get('sector')) and (r_of(rows, g.get('sector')).get('lu_cnt') or 0) == 0]
     L.append('- 低于预期降级：%s；准主线板块只降优先级、不剔除，至梯队断裂确认才移出。' % (
         '、'.join(b(x) for x in low_boards) or '无'))
-    L.append('- 下午与明日竞价重点：下午看炸板家数是否收窄、空间板能否守住、首板群是否继续扩散；'
+    L.append('- 脚本提示（只作对照，不作结论）：下午看炸板家数是否收窄、空间板能否守住、首板群是否继续扩散；'
              '明日竞价只认天量龙头抢筹上跳弱转强加一字助攻，一字加速仍不追。')
     L.append('')
-    L.append(GATE.ask('n3_下午重点', '七、重点关注排序',
+    L.append(GATE.ask('n5_下午重点', '七、重点关注排序',
         '下午与明日竞价真正要盯的 2-3 件事、要放弃的，各给触发条件',
         evidence={'date': date_str, '强板块': [{'概念': r['concept'], '涨停': r['lu_cnt'],
                                           '龙头': r['leader']['name'], '龙头连板': r['leader']['lbc']}
                                          for r in strong],
-                  '个股超预期': [n for n, c, stt in sup[:5]], '涨停': E['lu'], '跌停': E['ld'],
+                  '个股显强(事实)': [n for n, c, stt in sup[:5]], '涨停': E['lu'], '跌停': E['ld'],
                   '封板率': E['seal']},
         hint='下午盘中拉升一律不追；触发条件必须是可观测的（炸板家数、空间板是否守住、一字数）'))
+    L.append('')
+    L.append(GATE.ask('n6_明日竞价重点', '七、重点关注排序',
+        '明日竞价要提前准备什么：盯哪几只（龙头/一字助攻候选/断板修复），各自的触发条件与否定条件，'
+        '以及哪些板块明天直接放弃。不许把今天的强势当成明天的买点。',
+        evidence={'date': date_str, '强板块': [{'概念': r['concept'], '涨停': r['lu_cnt'],
+                                          '龙头': r['leader']['name'], '龙头连板': r['leader']['lbc']}
+                                         for r in strong],
+                  '一字助攻合计': total_one,
+                  '今日涨停/跌停': [E['lu'], E['ld']],
+                  '观察单期望': [{'板块': g.get('sector'),
+                                '股': [x.get('name') for x in (g.get('stocks') or [])[:4]]}
+                               for g in prep_groups][:8]},
+        hint='只写可观测的触发条件（竞价高开幅度、量比、一字家数），不写感觉；给不出就写未核实'))
     L.append('')
     L.append('方法推演学习，不构成投资建议。')
     text = '\n'.join(L)
@@ -751,6 +922,11 @@ def main():
         e = prev_ana.get('emotion') or {}
         t = prev_ana.get('totals') or {}
         prev_emo = {'涨停家数': t.get('涨停'), '炸板家数': t.get('炸板'), '跌停家数': t.get('跌停')}
+    print('[公告] 上午盘中公告核实...')
+    coll['announcements'] = noon_announcements(coll.get('prep') or {}, args.date, prev_ana)
+    print('     东财%d条、巨潮%d条（巨潮独有%d）' % (
+        (coll['announcements'].get('东财') or 0), (coll['announcements'].get('巨潮') or 0),
+        (coll['announcements'].get('巨潮独有') or 0)))
     rows = board_rows(coll, prev_ana)
 
     # 一字助攻（组内身位低于龙头 且 09:30 即涨停 且 11:30 仍封）

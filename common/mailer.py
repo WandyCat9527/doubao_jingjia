@@ -173,7 +173,13 @@ def md_to_html(md, bold_terms=None, title=None):
 
 
 def send_text(subject, body, to=None, cfg=None, dry_run=False, html_body=None):
-    """发送邮件（正文=body，无附件）。html_body 有值时以 HTML 正文发送（带纯文本备份）。"""
+    """发送邮件（正文=body，无附件）。html_body 有值时以 HTML 正文发送（带纯文本备份）。
+
+    测试态硬闸：JINGJIA_NO_EMAIL=1 或 JINGJIA_DRY_RUN=1 时一律不真发（沙箱规则，任何调用方都绕不过）。
+    """
+    if os.environ.get('JINGJIA_NO_EMAIL') == '1' or os.environ.get('JINGJIA_DRY_RUN') == '1':
+        print('[邮件] 测试态拦截（JINGJIA_NO_EMAIL/DRY_RUN）：不发送「%s」' % subject)
+        return False
     cfg = cfg or load_config()
     to = to or cfg.get('to') or []
     if isinstance(to, str):

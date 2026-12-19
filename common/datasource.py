@@ -465,11 +465,74 @@ def index_amount(date_str=None):
             'source': '腾讯指数快照（qt.gtimg.cn，字段37成交额）'}
 
 
+_EM_TRENDS_DEAD = False
+
+
+def em_trends(code, date_str=None, ndays=1):
+    """东财分时（分时走势），用于反转股振幅/上午低点/均价线承接核查。
+
+    接口：东财 `api/qt/stock/trends2/get`（多节点轮询：push2his / push2 / push2delay / 1·7·82·90.push2）。
+    返回 [{'time','price','avg','volume','amount'}]，其中 avg 为该时点成交均价（东财给的是均价线，
+    没有均价字段时用累计成交额÷累计成交量自算）。失败返回 None。
+
+    注：本机 push2/push2his 全部节点 503（网关层拦），调用方需自行降级到 30 分钟K 并标注"均价线为近似"。
+    """
+    global _EM_TRENDS_DEAD
+    if _EM_TRENDS_DEAD:
+        return None
+    mc = to_market_code(code)
+    if not mc:
+        return None
+    secid = ('1.' if mc.startswith('sh') else '0.') + mc[2:]
+    f1 = 'f1,f2,f3,f4,f5,f6,f7,f8'
+    f2 = 'f51,f52,f53,f54,f55,f56,f57,f58'   # 时间,开,收,高,低,成交量,成交额,均价
+    for host in EM_PUSH2_NODES:
+        url = ('https://%s/api/qt/stock/trends2/get?secid=%s&fields1=%s&fields2=%s&iscr=0&ndays=%d%s'
+               % (host, secid, f1, f2, ndays, ('&end=%s' % date_str.replace('-', '')) if date_str else ''))
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'}, retries=1, timeout=10)
+            if isinstance(raw, dict):
+                continue
+            data = (json.loads(raw) or {}).get('data') or {}
+            trends = data.get('trends') or []
+            if not trends:
+                continue
+            out, cum_v, cum_a = [], 0.0, 0.0
+            for line in trends:
+                f = str(line).split(',')
+                if len(f) < 7:
+                    continue
+                try:
+                    price = float(f[2]); vol = float(f[5] or 0); amt = float(f[6] or 0)
+                except Exception:
+                    continue
+                avg = None
+                if len(f) >= 8 and f[7] not in ('', '-'):
+                    try:
+                        avg = float(f[7])
+                    except Exception:
+                        avg = None
+                cum_v += vol
+                cum_a += amt
+                if avg is None and cum_v > 0:
+                    # 东财成交量单位是手，成交额单位是元 → 手*100
+                    avg = cum_a / (cum_v * 100) if cum_v else None
+                out.append({'time': f[0], 'price': price, 'avg': avg,
+                            'volume': vol, 'amount': amt})
+            if out:
+                return out
+        except Exception:
+            continue
+    _EM_TRENDS_DEAD = True          # 全部节点不可达：本进程不再重试（调用方降级到30分钟K）
+    return None
+
+
 def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):
     """全市场 A 股实时快照（新浪行情中心 hs_a 分页接口，并发抓页；56 页 / 5581 只）。
     返回 [{symbol, code, name, open, prev_close, price, open_pct, change_pct}]。
     open 为今日开盘价（9:25 集合竞价结束后固定），prev_close 为昨收，
-    用于竞价端扫描"复盘名单之外"的竞价异动（一字/高开）。失败返回 {'_error': ...}。
+    用于竞价端扫描"复盘名单之外"的竞价异动（一字/高开），以及中午取个股换手（新浪 turnoverratio）。
+    返回字段含 turnover（换手%）、nmc（流通市值万元）、amount、high、low。失败返回 {'_error': ...}。
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -503,6 +566,11 @@ def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):
                 'price': float(r.get('trade') or 0),
                 'open_pct': round((op / pc - 1) * 100, 2),
                 'change_pct': r.get('changepercent'),
+                'high': float(r.get('high') or 0) or None,
+                'low': float(r.get('low') or 0) or None,
+                'amount': float(r.get('amount') or 0) or None,          # 元
+                'turnover': float(r.get('turnoverratio') or 0) or None,  # 换手%
+                'nmc': float(r.get('nmc') or 0) or None,                 # 流通市值（万元）
             })
     if not out and errors:
         return {'_error': errors[0]}

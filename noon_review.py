@@ -436,37 +436,83 @@ def _secs(t):
         return None
 
 
-def reversal_facts(code, date_str, px=None):
+def _trend_calc(bars, source, note=None):
+    """把 [{time,price,avg}] 算成反转核查指标：振幅、上午高低点、低点时间、均价与站上均价时间占比。"""
+    prices = [b['price'] for b in bars if b.get('price')]
+    if not prices:
+        return None
+    hi, lo = max(prices), min(prices)
+    lo_t = next((b['time'] for b in bars if b.get('price') == lo), None)
+    avgs = [b['avg'] for b in bars if b.get('avg')]
+    above = sum(1 for b in bars if b.get('avg') and b.get('price') and b['price'] >= b['avg'])
+    tot = sum(1 for b in bars if b.get('avg'))
+    return {'source': source,
+            '振幅%': round((hi / lo - 1) * 100, 2) if lo else None,
+            '上午高点': hi, '上午低点': lo,
+            '低点时间': (str(lo_t) or '')[0:5] if lo_t else None,
+            '均价': round(sum(avgs) / len(avgs), 2) if avgs else None,
+            '价格在均价上方占比%': round(above / tot * 100, 1) if tot else None,
+            '均价口径': '分时均价线逐分钟相同比较（成交量加权均价）',
+            'note': note}
+
+
+def _is_reversal(x):
+    """是否反转候选：炸板过、或首封晚于最后封板（中间开过板）。判据包只给反转候选取分时。"""
+    try:
+        if int(x.get('open_times') or 0) > 0:
+            return True
+    except Exception:
+        pass
+    fs, ls = _secs(x.get('first_seal')), _secs(x.get('last_seal'))
+    return bool(fs and ls and ls > fs)
+
+
+def reversal_facts(code, date_str, px=None, until=None):
     """反转股核查（分工：东财分时给振幅、低点、均价线承接）。
 
-    东财分时优先（ds.em_trends），算：上午振幅%、上午最低价与出现时间、收盘前价格在均价线上方的时间占比。
-    东财分时不可达时降级新浪 30 分钟K：振幅与低点可给，**均价线为近似（量额粗算）**并明确标注。
+    取数优先级：①东财分时 em_trends（口径第一优先）②新浪分时 sina_minline（**原生带官方均价 avg_p**，
+    东财不可达时等价替代，均价承接照样算得出）③新浪 30 分钟K（只给振幅与高低点，均价不冒充）。
+    中午口径只取 ≤ until（默认 11:30）的分时点，避免把下午算进"上午"。
     """
-    tf = ds.em_trends(code, date_str)
+    cut = until or '11:30'
+    def trim(bars):
+        return [b for b in (bars or []) if (b.get('time') or '00:00')[-8:][:5] <= cut]
+
+    tf = trim(ds.em_trends(code, date_str))
     if tf:
-        prices = [x['price'] for x in tf if x.get('price')]
-        avgs = [x.get('avg') for x in tf if x.get('avg')]
-        if prices:
-            hi, lo = max(prices), min(prices)
-            lo_t = next((x['time'] for x in tf if x.get('price') == lo), None)
-            above = sum(1 for x in tf if x.get('avg') and x.get('price') and x['price'] >= x['avg'])
-            tot = sum(1 for x in tf if x.get('avg'))
-            return {'source': '东财分时', '振幅%': round((hi / lo - 1) * 100, 2) if lo else None,
-                    '上午高点': hi, '上午低点': lo, '低点时间': (lo_t or '')[11:16] if lo_t else None,
-                    '均价': round(sum(avgs) / len(avgs), 2) if avgs else None,
-                    '价格在均价上方占比%': round(above / tot * 100, 1) if tot else None,
-                    '均价口径': '东财分时均价线（逐时点成交量加权）'}
+        return _trend_calc(tf, '东财分时')
+
+    ml = trim(ds.sina_minline(code))
+    if ml:
+        # 新浪分时只给最近交易日，无历史回补；用当日日K收盘价做日期一致性校验，不符就明确告警
+        chk = None
+        try:
+            bars = ds.sina_kline(ds.to_market_code(code), 10) or []
+            day_bar = next((b for b in bars if b.get('date') == date_str), None)
+            last_px = ml[-1]['price']
+            if day_bar and day_bar.get('close'):
+                chk = abs(last_px / day_bar['close'] - 1) * 100
+        except Exception:
+            chk = None
+        src = '新浪分时（东财分时本机不可达，等价替代；均价为新浪官方均价线）'
+        note = None
+        if chk is not None and chk > 0.5:
+            src = '新浪分时（**日期可能错位**：末价与%s收盘差%.1f%%，非当日则只作参考）' % (date_str, chk)
+        elif chk is None:
+            note = '未能用当日日K校验分时日期，价格若与当日不符以日K为准'
+        r = _trend_calc(ml, src, note=note)
+        if r:
+            r['日期校验差%'] = round(chk, 2) if chk is not None else None
+        return r
+
     hd = half_day(ds.to_market_code(code), date_str)
     if not hd:
-        return {'source': '未核实', 'note': '东财分时与新浪30分钟K均未取到'}
-    amt = (px or {}).get('amount')
-    out = {'source': '新浪30分钟K（东财分时不可达，降级）',
-           '振幅%': round((hd['high'] / hd['low'] - 1) * 100, 2) if hd.get('low') else None,
-           '上午高点': hd.get('high'), '上午低点': hd.get('low'), '低点时间': '未核实',
-           '均价': None, '价格在均价上方占比%': None,
-           '均价口径': '未核实——东财分时（push2/push2his）本机 503，30分钟K 无法还原逐笔均价线，'
-                     '只能用当日成交额/成交量粗算全天均价，不冒充承接结论'}
-    return out
+        return {'source': '未核实', 'note': '东财分时、新浪分时、新浪30分钟K均未取到'}
+    return {'source': '新浪30分钟K（分时源均不可达，降级）',
+            '振幅%': round((hd['high'] / hd['low'] - 1) * 100, 2) if hd.get('low') else None,
+            '上午高点': hd.get('high'), '上午低点': hd.get('low'), '低点时间': '未核实',
+            '均价': None, '价格在均价上方占比%': None,
+            '均价口径': '未核实——分时源均不可达，30分钟K 无法还原均价线，不冒充承接结论'}
 
 
 def kline_ctx(codes, date_str):
@@ -525,6 +571,14 @@ def pattern_facts(coll, rows, prev_ana, date_str):
         prev_pool = {str(x.get('code')): x for x in (plu or [])}
     except Exception:
         prev_pool = {}
+    # 反转候选分时并发预取（串行 30 只要 40s+，并发压到 5s 内）
+    rev = [str(x.get('code')) for x in lu + lb if x.get('code') and _is_reversal(x)]
+    trend_map = {}
+    if rev:
+        import concurrent.futures
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+            for c, v in zip(rev, ex.map(lambda c: reversal_facts(c, date_str), rev)):
+                trend_map[c] = v
     prev_leader = {}
     for a in ((prev_ana or {}).get('analyses') or []):
         ld = a.get('leader') or {}
@@ -556,7 +610,10 @@ def pattern_facts(coll, rows, prev_ana, date_str):
             '换手%（东财池字段·互校）': x.get('turnover'),
             '成交额': (sina_map.get(c) or {}).get('amount') or x.get('amount'),
             '5日涨幅%（新浪日K）': k.get('pct5'),
-            '反转分时': reversal_facts(c, date_str),
+            '反转分时': (trend_map.get(c) or {'source': '未核实', 'note': '分时未取到'}
+                         if _is_reversal(x) else
+                        {'source': '未取（非反转候选）',
+                         'note': '分工口径：分时只核反转股（炸板/开板/冲板回落），全天未开板的不取分时'}),
             '当日涨幅%': chg, '开盘低于前收2%': low_open,
             '半日量/5日均量': ratio, '收盘价距20日高%': pos20,
             '昨日涨停': c in prev_pool, '昨日板数': (prev_pool.get(c) or {}).get('lbc'),

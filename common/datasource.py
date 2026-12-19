@@ -468,6 +468,40 @@ def index_amount(date_str=None):
 _EM_TRENDS_DEAD = False
 
 
+def sina_minline(code):
+    """新浪分时（逐分钟，**原生带均价 avg_p**）——东财分时不可达时的等价替代。
+
+    `quotes.sina.cn/cn/api/openapi.php/CN_MinlineService.getMinlineData?symbol=sz002045`
+    返回 [{time, price, avg, volume(该分钟量), tot_volume(累计量)}]，avg 为新浪官方均价线。
+    只给最近交易日当天（date 参数被忽略，无法回补历史日）。失败返回 None。
+    """
+    mc = to_market_code(code)
+    if not mc:
+        return None
+    url = ('https://quotes.sina.cn/cn/api/openapi.php/CN_MinlineService.getMinlineData?symbol=%s' % mc)
+    for _try in range(2):
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://finance.sina.com.cn/'}, retries=1, timeout=10)
+            if isinstance(raw, dict):
+                continue
+            d = (json.loads(raw) or {}).get('result') or {}
+            rows = d.get('data') or []
+            out = []
+            for x in rows:
+                try:
+                    out.append({'time': x.get('m'), 'price': float(x.get('p')),
+                                'avg': float(x.get('avg_p')) if x.get('avg_p') not in (None, '') else None,
+                                'volume': float(x.get('v') or 0),
+                                'tot_volume': float(x.get('tot_v') or 0)})
+                except Exception:
+                    continue
+            if out:
+                return out
+        except Exception:
+            continue
+    return None
+
+
 def em_trends(code, date_str=None, ndays=1):
     """东财分时（分时走势），用于反转股振幅/上午低点/均价线承接核查。
 
@@ -486,8 +520,9 @@ def em_trends(code, date_str=None, ndays=1):
     secid = ('1.' if mc.startswith('sh') else '0.') + mc[2:]
     f1 = 'f1,f2,f3,f4,f5,f6,f7,f8'
     f2 = 'f51,f52,f53,f54,f55,f56,f57,f58'   # 时间,开,收,高,低,成交量,成交额,均价
-    for host in EM_PUSH2_NODES:
-        url = ('https://%s/api/qt/stock/trends2/get?secid=%s&fields1=%s&fields2=%s&iscr=0&ndays=%d%s'
+    for host in EM_TRENDS_NODES:
+        url = ('https://%s/api/qt/stock/trends2/get?ut=fa5fd1943c7b386f172d6893dbfba10b'
+               '&secid=%s&fields1=%s&fields2=%s&iscr=0&ndays=%d%s'
                % (host, secid, f1, f2, ndays, ('&end=%s' % date_str.replace('-', '')) if date_str else ''))
         try:
             raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'}, retries=1, timeout=10)
@@ -794,8 +829,10 @@ def em_boards(kind='concept', max_pages=8, allow_fallback=True):
     return out
 
 
+# push2 系节点（轮询）；push2his 是分时的历史口，单独列出
 EM_PUSH2_NODES = ('push2.eastmoney.com', '1.push2.eastmoney.com', '7.push2.eastmoney.com',
                   '82.push2.eastmoney.com', '90.push2.eastmoney.com', 'push2delay.eastmoney.com')
+EM_TRENDS_NODES = ('push2his.eastmoney.com',) + EM_PUSH2_NODES
 
 # 东财板块资金流字段（push2 clist，与板块列表同一个接口，只是多要资金字段）
 FF_FIELDS = {

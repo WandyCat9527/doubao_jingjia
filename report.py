@@ -475,7 +475,7 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     L.append('')
     L.append('> 方法推演学习，不构成投资建议。')
     L.append('')
-    L.append('**%s。** %s竞价结论（%s抓取）' % (first, date_str, coll.get('captured_at', '').split(' ')[-1] or '09:25:03'))
+    L.append('**%s。** %s竞价结论（%s抓取）' % (first, date_str, coll.get('captured_at', '').split(' ')[-1] or '09:25:15'))
     L.append('')
     # 第一章
     L.append('## 竞价盘面')
@@ -483,8 +483,8 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     # 取数时刻（2026-12-19 新增）：三池必须在 09:25:15 前落袋，否则首封判定口径被推迟
     _tl = coll.get('timeline') or {}
     if _tl:
-        L.append('- 取数时刻：三池完成 %s（%s ms）／开盘价 %s ms／指数与全市场快照已取；'
-                 '首封判定口径为 fbt ≤ 09:25:15。' % (
+        L.append('- 取数时刻（起跑 09:25:15）：三池完成 %s（起跑后 %s ms）／开盘价 %s ms；'
+                 '首封判定口径 fbt ≤ 09:25:15，三池越早落袋漏报越少。' % (
                      _tl.get('三池完成时刻') or '未核实', _tl.get('三池完成_ms'),
                      _tl.get('开盘价批量完成_ms') or _tl.get('开盘价完成_ms')))
         L.append('')

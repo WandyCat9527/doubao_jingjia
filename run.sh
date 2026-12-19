@@ -8,7 +8,7 @@
 #   bash run.sh warm    [YYYY-MM-DD]       # 09:15 竞价预热：校验预备文件、探活数据源（只读不写报告）
 #   bash run.sh watch   [YYYY-MM-DD]       # 竞价一键守时监控：09:20 第一档→09:24→09:24:30→09:25:15 collect→report
 #   bash run.sh sample 0920|0924|092430 [YYYY-MM-DD]  # 竞价三档采样（单独用）
-#   bash run.sh collect [YYYY-MM-DD]  # 09:25:03 抓终态
+#   bash run.sh collect [YYYY-MM-DD]  # 09:25:15 抓终态（起跑定版）
 #   bash run.sh report  [YYYY-MM-DD]  # 生成竞价结论报告
 #   bash run.sh noon    YYYY-MM-DD [--replay]  # 中午复盘（11:31 推送）：--replay 用30分钟K还原11:30快照
 #   bash run.sh judge   request|check|render <task> <date>  # 判定阶段：看请求单/校验覆盖/按判定重出报告

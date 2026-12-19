@@ -17,6 +17,13 @@
 set -e
 cd "$(dirname "$0")"
 _date_now() { date '+%Y-%m-%d %H:%M:%S'; }
+_gate() {  # $1=日期 $2=pre|post；返回 0=跑，3=非交易日跳过
+  set +e
+  if [ "$2" = "post" ]; then python3 -m common.close_guard "$1" --post; else python3 -m common.close_guard "$1"; fi
+  _g=$?
+  set -e
+  return $_g
+}
 ACTION=$1
 DATE=${3:-$(date +%F)}
 
@@ -26,11 +33,7 @@ case "$ACTION" in
     # 为什么定 17:43：龙虎榜 17:00 才全量发布，15:05 跑只能拿到部分榜单（12-18 实测 50/30 条，全量 83/48）。
     _d="${2:-$(date +%F)}"
     echo "[close] $(_date_now) 开始 日期=$_d"
-    set +e
-    python3 -m common.close_guard "$_d"
-    _g=$?
-    set -e
-    if [ "$_g" = "3" ]; then echo "[close] $_(_date_now) 非交易日，跳过"; exit 0; fi
+    if ! _gate "$_d" post; then echo "[close] $(_date_now) 非交易日，跳过"; exit 0; fi
     python3 review_engine.py --date "$_d"
     echo "[close] $(_date_now) 引擎完成，出报告"
     python3 review_report.py --date "$_d"
@@ -43,7 +46,12 @@ case "$ACTION" in
     python3 review_report.py --date "${2:-$(date +%F)}"
     ;;
   overnight)
-    python3 overnight.py --date "${2:-$(date +%F)}"
+    # 08:25 隔夜消息：周末/休市日跳过（早盘拿不到当日日K，只按周末+休市日历判）
+    _od="${2:-$(date +%F)}"
+    if ! _gate "$_od" pre; then echo "[overnight] $(_date_now) 非交易日，跳过"; exit 0; fi
+    echo "[overnight] $(_date_now) 开始 日期=$_od"
+    python3 overnight.py --date "$_od"
+    echo "[overnight] $(_date_now) 完成"
     ;;
   warm)
     python3 warm.py --date "${2:-$(date +%F)}"
@@ -64,7 +72,12 @@ case "$ACTION" in
     python3 report.py --date "${2:-$(date +%F)}" "${@:3}"
     ;;
   noon)
-    python3 noon_review.py --date "${2:-$(date +%F)}" ${3:-}
+    # 11:38 午间复盘：周末/休市日跳过；中午日K只有半天，仍按周末+休市日历判
+    _nd="${2:-$(date +%F)}"
+    if ! _gate "$_nd" pre; then echo "[noon] $(_date_now) 非交易日，跳过"; exit 0; fi
+    echo "[noon] $(_date_now) 开始 日期=$_nd"
+    python3 noon_review.py --date "$_nd" ${3:-}
+    echo "[noon] $(_date_now) 完成"
     ;;
   newhigh)
     shift 1

@@ -235,6 +235,31 @@ def build_facts(date_str, ana):
 GATE = None
 
 
+def _write_scenarios(for_date, gate):
+    """把模型定稿的情景 A/B/C 写回次日竞价预备文件，供竞价端对号（只写文本，不改预案）。"""
+    if gate is None:
+        return
+    j = getattr(gate, 'judgments', {}) or {}
+    sc = {}
+    for _k in ('A', 'B', 'C'):
+        _v = j.get('ch14_情景%s' % _k)
+        if isinstance(_v, str) and _v.strip():
+            sc[_k] = _v
+    if not sc:
+        return
+    fp = os.path.join(ANALYSIS_DIR, 'next_auction_prep_%s.json' % for_date)
+    if not os.path.exists(fp):
+        return
+    try:
+        d = json.load(open(fp, encoding='utf-8'))
+    except Exception:
+        return
+    d['scenarios'] = sc
+    d['scenarios_source'] = '收盘复盘第十四章（模型按当日收盘数据推演）'
+    json.dump(d, open(fp, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
+    print('  [情景] A/B/C 已写回 %s' % os.path.basename(fp))
+
+
 def _finish(L):
     """把占位符换成模型判定，返回报告全文（无判定则标"待模型判定"）。"""
     text = '\n'.join(L)
@@ -1271,21 +1296,76 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                 L.append('- 百日新高池呼应：本组池内 0 只。')
             L.append('')
 
-    # 情景 A/B/C：框架固定写死在报告里，内容由模型按盘面推演（次日竞价对号入座，不临场改口径）
-    sc = (mv or {}).get('scenarios') or {}
-    L.append('**情景预案（框架固定，内容每天按盘面推演；次日竞价拿实际结果对号入座）**：')
-    L.append('- 情景A（情绪修复、主线强化）：触发＝%s；动作＝哪个龙头竞价抢筹弱转强＋一字助攻同时满足才做、'
-             '做多少仓位。' % (sc.get('A_trigger') or '次日指数同步高开、一字助攻只数不减、断板高标不低开超-3%'))
-    L.append('- 情景B（分化震荡）：触发＝%s；动作＝观察为主，只看备选排序、不追。'
-             % (sc.get('B_trigger') or '只有个别板块延续、一字助攻1~2只'))
-    L.append('- 情景C（退潮走弱）：触发＝%s；动作＝放弃休息，写明哪些板块降级剔除。'
-             % (sc.get('C_trigger') or '断板高标继续大跌、炸板家数多于今日'))
-    for _k3, _lab in (('A', '情景A定稿'), ('B', '情景B定稿'), ('C', '情景C定稿')):
-        _v3 = sc.get(_k3) if isinstance(sc.get(_k3), str) else None
-        if _v3:
-            L.append('- %s：%s' % (_lab, _v3))
-    L.append('- 情景只定应对框架，不预判结论、不改仓位规则。')
+    # ===== 情景 A/B/C（用户 2026-12-19 定版套路）=====
+    # 框架固定：每景写触发条件＋对应动作；内容不写死，由模型按当日收盘数据现推，不套模板话。
+    # 仓位档由脚本按一字助攻只数给（3只70%、2只50%、1只30%、0只放弃），模型不得改数字。
+    _pos_cap = '70%' if ow_sum >= 3 else ('50%' if ow_sum == 2 else ('30%' if ow_sum == 1 else '放弃（0%）'))
+    L.append('**情景预案（框架固定，内容由模型按当日收盘数据现推；次日竞价拿实际结果对号入座，只对号不改写预案）**：')
     L.append('')
+    L.append('- 仓位档（脚本按一字助攻只数定档，不改）：今日一字助攻合计 **' + str(ow_sum) + ' 只** → '
+             '情景A 仓位上限 **' + _pos_cap + '**（3只70%／2只50%／1只30%／0只放弃）。')
+    L.append('- 情景A（强化：情绪修复、主线强化）〔判定:ch14_情景A〕')
+    L.append('- 情景B（分化：分化震荡）〔判定:ch14_情景B〕')
+    L.append('- 情景C（退潮：退潮走弱）〔判定:ch14_情景C〕')
+    L.append('- 口径：三景触发条件必须绑**情绪/主线/抢筹/助攻**四条与**一字助攻只数**；情景B 只写观察与备选排序，'
+             '不追盘中拉板回封；情景C 必须写清哪些板块降级剔除。')
+    L.append('')
+
+    _ev_sc = dict(_ev, 仓位档={'一字助攻合计': ow_sum, 'A景上限': _pos_cap},
+                  四条={'情绪': '过' if emo_pass else '拦', '主线': ml_pass,
+                        '抢筹': '收盘不产生买点，明日竞价再判',
+                        '助攻': '%d只' % ow_sum},
+                  情绪={'阶段': phase, '涨停': tot['涨停'], '炸板': tot['炸板'], '跌停': tot['跌停'],
+                       '封板率': ('%.1f%%' % (emo['封板率'] * 100)) if emo['封板率'] else None,
+                       '空间板': emo['空间板']},
+                  主线=[{'板块': a['concept'], '梯队天数': a.get('echelon_days'),
+                        '涨停家数': a.get('涨停家数'), '主线三条过': a.get('passed'),
+                        '一字助攻': (a.get('one_word') or {}).get('total'),
+                        '龙头': (a.get('leader') or {}).get('name'),
+                        '龙头连板': (a.get('leader') or {}).get('lbc'),
+                        '龙头首封': _fbt_txt((a.get('leader') or {}).get('fbt')),
+                        '炸板次数': (a.get('leader') or {}).get('open_times')}
+                       for a in analyses[:7]],
+                  断板高标=[{'name': x['name'], 'lbc': x['lbc'], 'last_day': x.get('last_day')}
+                          for x in (extra.get('broken_high') or [])][:6],
+                  池子={'家数': _nhp.get('total'), '今日新增': len(_nhp.get('added_today') or []),
+                       '踢出': len(_nhp.get('removed_today') or [])})
+    L.append(GATE.ask('ch14_情景A', '第十四章 明日观察名单与情景预案',
+        '情景A（强化）：情绪修复、主线强化时明天怎么走；哪个龙头竞价抢筹弱转强＋一字助攻满足才做、做多少仓位',
+        evidence=_ev_sc,
+        hint='仓位档已由脚本按一字助攻只数给出，不得改数字；必须写清触发条件（可观测：一字只数、'
+             '高开幅度、断板股姿态）与对应动作；内容按今日收盘数据现推，不许套模板话'))
+    L.append('')
+    L.append(GATE.ask('ch14_情景B', '第十四章 明日观察名单与情景预案',
+        '情景B（分化）：分化震荡时明天怎么走；观察为主，只看竞价备选排序、不追盘中拉板回封',
+        evidence=_ev_sc,
+        hint='只写观察口径与备选排序（组内先后顺序），明确不追盘中拉板回封；触发条件要可观测，不套模板'))
+    L.append('')
+    L.append(GATE.ask('ch14_情景C', '第十四章 明日观察名单与情景预案',
+        '情景C（退潮）：退潮走弱时明天怎么走；放弃休息，写清哪些板块降级剔除',
+        evidence=_ev_sc,
+        hint='必须点名降级/剔除的板块（按主线三条过几条、一字助攻归零、断板扩散判断），'
+             '动作是放弃休息；不许写"视情况"这类不可执行的话'))
+
+    # 昨日情景结账：读上一交易日收盘写的 A/B/C，今日实际结果对号并归因（只对号不改写预案）
+    try:
+        _pv = prev_trade_day(date_str)
+        _pfp = os.path.join(os.path.dirname(ANALYSIS_DIR), 'prep', 'next_auction_prep_%s.json' % date_str)
+        _pp = json.load(open(_pfp, encoding='utf-8')) if os.path.exists(_pfp) else {}
+        _sc_prev = (_pp.get('scenarios') or {})
+        if _sc_prev:
+            L.append('')
+            L.append('**昨日情景结账（上一交易日 %s 收盘写的 A/B/C，今日实际对号）**：' % _pv)
+            for _k4 in ('A', 'B', 'C'):
+                if _sc_prev.get(_k4):
+                    L.append('- 昨日情景%s：%s' % (_k4, _sc_prev[_k4]))
+            L.append(GATE.ask('ch14_昨日情景结账', '第十四章 明日观察名单与情景预案',
+                '今天实际落到哪个情景？对上了几条触发条件、错在哪条，写清归因',
+                evidence=_ev_sc,
+                hint='只对号不改写预案；错在哪条触发条件必须点名（情绪/主线/抢筹/助攻/一字只数）；'
+                     '推演失效就写"次日预案重写"，不硬套'))
+    except Exception:
+        pass
 
     # 池外新方向：池子集中、但今日观察单没覆盖的方向（只记录，不因池子单独进名单）
     try:
@@ -1308,6 +1388,11 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
             L.append('')
     except Exception:
         pass
+
+    try:
+        _write_scenarios(for_date, GATE)
+    except Exception as e:
+        print('  [警告] 情景写回预备文件失败:', e)
 
     L.append('---')
     L.append('')

@@ -489,6 +489,22 @@ def build_report(date_str, prep, coll, samples, verdict=None):
         '竞价盘面说明什么：指数与竞价涨停/跌停结构是修复还是退潮加剧，集合竞价的方向在哪',
         evidence=_ev, hint='只解读竞价时点的结构，不预测全天；数据未核实就说未核实'))
     L.append('')
+    # 昨日情景预案（收盘第十四章写的 A/B/C）：竞价只做对号，不改写预案
+    _sc = (prep.get('scenarios') or {})
+    if _sc:
+        L.append('## 昨日情景预案（收盘第十四章定稿·只对号不改写）')
+        L.append('')
+        for _k, _lab in (('A', '强化·情绪修复主线强化'), ('B', '分化·分化震荡'), ('C', '退潮·退潮走弱')):
+            if _sc.get(_k):
+                L.append('- **情景%s（%s）**：%s' % (_k, _lab, _sc[_k]))
+        L.append('')
+        L.append(GATE.ask('a2_情景对号', '昨日情景预案',
+            '今天竞价实际落到哪个情景？对上几条触发条件、错在哪条',
+            evidence=dict(_ev, 情景=_sc,
+                          四条=[{'条': c[0], '过拦': c[1], '说明': c[2]} for c in checks]),
+            hint='只对号不改写预案：先点名落到 A/B/C 哪个，再逐条对触发条件（情绪/主线/抢筹/一字助攻只数），'
+                 '错在哪条要点名；预案失效就写"今日预案重写"，不硬套'))
+        L.append('')
     # 第二章
     L.append('## 昨日观察单核对')
     L.append('')

@@ -54,6 +54,8 @@ def run_step(args, label, timeout=None):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', default=dt.datetime.now().strftime('%Y-%m-%d'))
+    ap.add_argument('--dry-run', action='store_true', help='测试态：所有子步骤写 data_test/，不发邮件')
+    ap.add_argument('--test-tag', help='测试目录标签（配合 --dry-run）')
     a = ap.parse_args()
     date_str = a.date
 
@@ -67,6 +69,12 @@ def main():
     if base.weekday() >= 5:
         print('%s 为周末非交易日，跳过竞价监控。' % base)
         return 0
+
+    extra = []
+    if a.dry_run:
+        extra.append('--dry-run')
+        if a.test_tag:
+            extra += ['--test-tag', a.test_tag]
 
     def at(hms):
         h, m, s = map(int, hms.split(':'))
@@ -94,10 +102,10 @@ def main():
         if deadline is not None and dt.datetime.now() > deadline:
             log('等待后已超过 %s 截止时间，跳过。' % label)
             continue
-        rc = run_step(args, label, timeout=timeout)
+        rc = run_step(args + extra, label, timeout=timeout)
         if args[0] == 'collect':
             if rc == 0:
-                run_step(['report', date_str], '生成竞价结论报告并邮件推送(report)', timeout=180)
+                run_step(['report', date_str] + extra, '生成竞价结论报告并邮件推送(report)', timeout=180)
             else:
                 log('collect 失败，跳过 report（避免用旧终态出报告）')
 

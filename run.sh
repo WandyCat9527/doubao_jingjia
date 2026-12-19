@@ -35,16 +35,16 @@ case "$ACTION" in
     python3 auction_watch.py --date "${2:-$(date +%F)}"
     ;;
   sample)
-    python3 auction.py sample --stage "$2" --date "$DATE"
+    python3 auction.py sample --stage "$2" --date "${3:-$(date +%F)}" "${@:4}"
     ;;
   collect)
-    python3 auction.py collect --date "$DATE"
+    python3 auction.py collect --date "${2:-$(date +%F)}" "${@:3}"
     ;;
   backfill)
-    python3 auction.py backfill --date "$DATE"
+    python3 auction.py backfill --date "${2:-$(date +%F)}"
     ;;
   report)
-    python3 report.py --date "$DATE"
+    python3 report.py --date "${2:-$(date +%F)}" "${@:3}"
     ;;
   noon)
     python3 noon_review.py --date "${2:-$(date +%F)}" ${3:-}

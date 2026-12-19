@@ -80,8 +80,18 @@ case "$ACTION" in
     echo "[noon] $(_date_now) 完成"
     ;;
   newhigh)
+    # 15:33 百日新高池：必须先于 17:43 收盘复盘跑完（第八章只读池子文件，不现算）
     shift 1
+    _hd="$(date +%F)"
+    _prev=""
+    for _a in "$@"; do
+      case "$_prev" in --date) _hd="$_a";; esac
+      _prev="$_a"
+    done
+    if ! _gate "$_hd" post; then echo "[newhigh] $(_date_now) 非交易日，跳过"; exit 0; fi
+    echo "[newhigh] $(_date_now) 开始 日期=$_hd"
     python3 new_high_pool.py "$@"
+    echo "[newhigh] $(_date_now) 完成"
     ;;
   judge)
     python3 judge.py "$2" "$3" "$4"

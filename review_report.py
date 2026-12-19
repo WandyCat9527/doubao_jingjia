@@ -761,7 +761,11 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
         L.append('')
         sup, neg = [], []
         if br.get('ok'):
-            sup.append('上涨%d家对下跌%d家（%s）' % (br['up'], br['down'], '多方占优' if br['up'] > br['down'] else '空方占优'))
+            _sc = br.get('index_scope') or {}
+            _u = _sc.get('up', br['up']); _d = _sc.get('down', br['down'])
+            sup.append('上涨%d家对下跌%d家（%s，%s）' % (
+                _u, _d, '多方占优' if _u > _d else '空方占优',
+                '东财指数家数口径' if _sc else '东财涨跌分布口径'))
             neg.append('跌超5%%%d只' % (br['down5'] + br['down9'])) if (br['down5'] + br['down9']) > 0 else None
         if tot['跌停'] <= 5:
             sup.append('跌停仅%d只，负反馈收敛' % tot['跌停'])

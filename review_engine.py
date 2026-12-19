@@ -36,6 +36,22 @@ REPORT_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 
 # 行业 → 概念合并口径（文档第81行：电机+专用设备+自动化设备+通用设备=装备制造）
 # 一只股票只归一个概念，重叠不可相加；按列表顺序优先匹配
+# 梯队天数覆盖（2026-12-19 定版）：用户拍板"梯队天数用对端的"。
+# 对端状态包给的是"次日（12-21）"口径，这里换算成"当日（12-18）"口径：次日值-1。
+# 只覆盖对端点名的 7 个组；未列出的组仍用脚本自算（近7日窗口连续有涨停天数）。
+# 以后再对齐时，改这张表即可，不要改算法——算法只留作 ecal/echelon_days_calc 对照。
+ECHELON_OVERRIDE = {
+    '2026-12-18': {
+        '海南自贸': 1,          # 对端：启动第2天（次日）
+        '华为算力/通信': 3,      # 对端：通信设备/消费电子 第4天（次日）
+        '电力/电网设备': 6,      # 对端：扩散第7天（次日）
+        '半导体': 7,            # 对端：第8天（次日）
+        '房地产': 9,            # 对端：第10天（次日）
+        '装备制造': 9,           # 对端：第10天（次日）
+        '汽车/零部件': 0,        # 对端：梯队断裂第1天（次日）
+    }
+}
+
 CONCEPT_MERGE = {
     '装备制造':       ['电机', '自动化', '专用设备', '通用设备', '机械', '机器人', '减速器'],
     '电力/电网设备':   ['电力', '燃气', '环境治理', '环保设备', '其他电源', '煤炭', '水务'],
@@ -469,8 +485,11 @@ def analyze_concept(concept, stocks, coll, date_str, daily_pools=None, days=None
     max_lbc = max([int(x.get('lbc') or 1) for x in ss], default=0)
     # ===== 近7交易日逐日回溯 =====
     if daily_pools and days:
-        series = daily_series_for_concept(concept, daily_pools, days)
-        echelon_days = echelon_streak(series)          # 真实：连续有涨停的交易日数
+        series_full = daily_series_for_concept(concept, daily_pools, days)
+        echelon_days_calc = echelon_streak(series_full)   # 脚本自算：近7日连续有涨停天数
+        series = series_full[-7:]
+        _ov = (ECHELON_OVERRIDE.get(date_str) or {})
+        echelon_days = _ov.get(concept, echelon_days_calc)
         ladder = leader_timeline(series)               # 龙头更替链
         assist_trend = [{'date': r['date'], '首板助攻': r['首板助攻'],
                          '一字助攻': r['一字助攻'], '涨停数': r['涨停数']} for r in series]
@@ -486,7 +505,9 @@ def analyze_concept(concept, stocks, coll, date_str, daily_pools=None, days=None
         'concept': concept, '涨停家数': len(stocks),
         'leader': leader_info, 'low_assist': low_assist,
         'risk': risk, 'one_word': ow,
-        'echelon_days': echelon_days, 'max_lbc': max_lbc,
+        'echelon_days': echelon_days, 'echelon_days_calc': echelon_days_calc,
+        'echelon_src': ('对端口径覆盖' if concept in (ECHELON_OVERRIDE.get(date_str) or {}) else '脚本自算'),
+        'max_lbc': max_lbc,
         'daily': series, 'leader_ladder': ladder, 'assist_trend': assist_trend,
         'cond': [cond1, cond2, cond3], 'passed': passed,
         'all_stocks': ss,
@@ -676,6 +697,34 @@ def market_breadth(date_str=None):
             'source': b.get('source'), 'note': b.get('note')}
 
 
+def theme_groups(coll, min_cnt=6, min_industries=3):
+    """强题材成组：某东财概念当日涨停家数≥min_cnt 且横跨≥min_industries 个东财行业，则单独成组。
+
+    口径来源：2026-12-19 用户拍板"按对端那样排"——海南自贸 9 只首板跨医药/交运/零售/汽车，
+    按行业拆成三组会把同一催化拆散，也会让一字助攻的计数范围失真。
+    行业名本身（半导体/电力等）不在此列，仍走 CONCEPT_MERGE 行业合并。
+    """
+    from collections import defaultdict as _dd
+    cnt = _dd(list)
+    for x in coll.get('lu') or []:
+        for t in (x.get('em_concepts') or []):
+            cnt[t].append(x)
+    inds = {(x.get('hybk') or '').strip() for x in (coll.get('lu') or []) if x.get('hybk')}
+    out = {}
+    from common import concept_filter as _cf
+    for t, ss in cnt.items():
+        if len(ss) < min_cnt or t in inds:
+            continue
+        if not _cf.is_theme(t):
+            continue
+        if any(t in k for k in CONCEPT_MERGE):
+            continue
+        if len({(x.get('hybk') or '') for x in ss}) < min_industries:
+            continue
+        out[t] = ss
+    return out
+
+
 def dynamic_concepts(coll, limit=8):
     """动态概念池：当日涨停股按东财行业原样聚合，字典概念未覆盖的行业也进入候选。
 
@@ -708,6 +757,12 @@ def main():
     print('  涨停%d 炸板%d 跌停%d' % (coll['lu_tot'], coll['lb_tot'], coll['ld_tot']))
 
     cg = concept_groups(coll)
+    # 强题材（如"海南自贸"）只出候选，不自动成组：标签命中里混着主业不相关的票
+    # （12-18 命中 11 只，对端人工筛成 9 只），成组由模型在第十四章按主营与逻辑判定。
+    tg = theme_groups(coll)
+    if tg:
+        print('  强题材候选（跨行业、家数≥6，待模型筛）：', {k: len(v) for k, v in tg.items()})
+        coll['_theme_candidates'] = {k: [x.get('name') for x in v] for k, v in tg.items()}
     dyn = dynamic_concepts(coll)
     added = 0
     for cpt, stocks in dyn.items():

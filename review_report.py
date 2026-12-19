@@ -418,7 +418,9 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
         for _g in (_prep.get('groups') or []):
             for _s in (_g.get('stocks') or []):
                 if _s.get('name'):
-                    tq_map[_s['name']] = _s.get('prior_state') or {}
+                    _ps = _s.get('prior_state')
+                    # 兼容两种 prep 写法：本引擎写 dict；对端/外部包写文本，文本转 {'摘要': ...}
+                    tq_map[_s['name']] = _ps if isinstance(_ps, dict) else ({'摘要': _ps} if _ps else {})
     except Exception:
         tq_map = {}
     # 引擎算好的个股事实优先（换手/平台高/5日涨幅），不依赖 prep 文件是否为本轮新写

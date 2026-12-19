@@ -48,8 +48,8 @@ def _yi(v):
         return None
 
 
-def fetch(kind='concept', verbose=True):
-    rows = ds.em_board_fund_flow(kind, verbose=verbose)
+def fetch(kind='concept', verbose=True, date_str=None):
+    rows = ds.em_board_fund_flow(kind, verbose=verbose, date_str=date_str)
     out = []
     for r in rows:
         row = dict(r)
@@ -63,7 +63,9 @@ def fetch(kind='concept', verbose=True):
 
 
 def render_md(date_str, data):
-    L = ['## 板块资金流（%s，东财板块列表接口）' % date_str, '']
+    _src = ((data.get('concept') or {}).get('source') or (data.get('industry') or {}).get('source') or '')
+    L = ['## 板块资金流（%s，东财板块列表接口%s）' % (
+        date_str, '·数据中心报表' if 'datacenter' in str(_src) else ''), '']
     L.append('口径：主力＝东财定义（超大单＋大单净额），非交易所官方数据，各家口径不完全一致；'
              '只互证板块真假，不改买点与仓位。')
     L.append('')
@@ -79,13 +81,26 @@ def render_md(date_str, data):
             continue
         top = sorted(rows, key=lambda r: -(r.get('main_net') or -1e18))[:8]
         bot = sorted(rows, key=lambda r: (r.get('main_net') if r.get('main_net') is not None else 1e18))[:5]
+        def _pct(v):
+            return ('%.2f%%' % float(v)) if v is not None else '未核实'
+
+        def _ud(r):
+            if r.get('up') is not None or r.get('down') is not None:
+                return '涨跌家数%s/%s' % (r.get('up'), r.get('down'))
+            return '涨跌幅%s（家数未核实）' % _pct(r.get('pct'))
+
         L.append('主力净流入前 8：%s。' % '；'.join(
-            '%s %s亿（占比%s%%、涨跌%s/%s、领涨%s）' % (
-                r.get('name'), r.get('main_net_yi'), r.get('main_pct'),
-                r.get('up'), r.get('down'), r.get('leader')) for r in top))
+            '%s %s亿（净占比%s、%s、领涨%s）' % (
+                r.get('name'), r.get('main_net_yi'), _pct(r.get('main_pct')),
+                _ud(r), r.get('leader')) for r in top))
         L.append('')
         L.append('主力净流出前 5：%s。' % '；'.join(
-            '%s %s亿（占比%s%%）' % (r.get('name'), r.get('main_net_yi'), r.get('main_pct')) for r in bot))
+            '%s %s亿（净占比%s、%s）' % (r.get('name'), r.get('main_net_yi'),
+                                      _pct(r.get('main_pct')), _ud(r)) for r in bot))
+        if any(r.get('main_net5') is None for r in rows):
+            L.append('')
+            L.append('*5日/10日主力净额、板块成交额、板块涨跌家数：数据中心报表未提供该三列，'
+                     'push2 板块列表本机 503，故本次**未核实**，不编造。*')
         L.append('')
     L.append('*资金流只作互证：板块涨幅与主力净额同向＝真加强；涨幅靠前但主力净流出＝拉高出货嫌疑，需与涨停梯队并看。*')
     return '\n'.join(L)
@@ -100,13 +115,16 @@ def main():
     date_str = args.date or datetime.date.today().strftime('%Y-%m-%d')
 
     kinds = ['industry', 'concept'] if args.kind == 'both' else [args.kind]
-    data = {'date': date_str, 'source': 'eastmoney_push2_clist',
+    data = {'date': date_str, 'source': '东财板块列表（优先 datacenter 报表，失败回 push2 clist）',
             'def': '主力=超大单+大单净额（东财口径，非交易所官方）',
             'usage': '只互证板块真假，不改买点仓位'}
     for k in kinds:
-        rows = fetch(k)
-        data[k] = {'ok': bool(rows), 'rows': rows,
-                   'note': '' if rows else 'push2/push2his 全部节点 503 或超时（本机网络层拦截）'}
+        rows = fetch(k, date_str=date_str)
+        _src = (rows[0].get('source') if rows else None)
+        data[k] = {'ok': bool(rows), 'rows': rows, 'source': _src,
+                   'note': ('' if rows else
+                            'push2/push2his 全部节点 503（upstream connect error，网关层拦截）'
+                            '且数据中心报表无该日数据，写未核实')}
         print('[%s] %s 个板块%s' % (k, len(rows), '' if rows else '（不可达，写未核实）'))
 
     os.makedirs(PREP, exist_ok=True)

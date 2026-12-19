@@ -667,7 +667,55 @@ FF_FIELDS = {
 }
 
 
-def em_board_fund_flow(kind='concept', max_pages=6, verbose=False):
+def em_board_fund_flow_dc(kind='concept', date_str=None, page_size=500, pages=2):
+    """板块资金流·东财数据中心（datacenter-web 报表），可回补历史日。
+
+    报表：行业板块 RPT_INDUSTRY_FUNDFLOW / 概念板块 RPT_CONCEPT_FUNDFLOW（同为东财板块列表体系，
+    与竞价板块扫描同一个板块库）。字段：涨跌幅、主力净额/净占比、超大单/大单/中单/小单四档、领涨股。
+    限制：只有"今日"档，**没有 5日/10日**，也没有成交额与涨跌家数——这些留空由调用方写未核实。
+    date_str 为 'YYYY-MM-DD'（收盘后可回补），None 取最新。
+    """
+    rn = 'RPT_CONCEPT_FUNDFLOW' if kind == 'concept' else 'RPT_INDUSTRY_FUNDFLOW'
+    base = ('https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=%s&columns=ALL'
+            '&pageSize=%d&pageNumber=%d&sortColumns=NET_INFLOW&sortTypes=-1' % (rn, page_size, 1))
+    if date_str:
+        base = base.replace('&sortColumns=', "&filter=(TRADE_DATE%%3D'%s')&sortColumns=" % date_str)
+    out, seen = [], set()
+    for pn in range(1, pages + 1):
+        url = base.replace('pageNumber=%d' % 1, 'pageNumber=%d' % pn)
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'}, retries=2, timeout=20)
+            if isinstance(raw, dict):
+                return out
+            data = json.loads(raw)
+            rows = ((data or {}).get('result') or {}).get('data') or []
+        except Exception:
+            return out
+        if not rows:
+            break
+        for r in rows:
+            code = r.get('BOARD_CODE')
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            out.append({
+                'code': code, 'name': r.get('BOARD_NAME'), 'kind': kind,
+                'date': (r.get('TRADE_DATE') or '')[:10],
+                'pct': r.get('CHANGE_RATE'),
+                'main_net': r.get('NET_INFLOW'), 'main_pct': r.get('NET_INFLOW_RATIO'),
+                'xl_net': r.get('SUPERDEAL_NET'), 'xl_pct': r.get('SUPERDEAL_NET_RATIO'),
+                'lg_net': r.get('BIGDEAL_NET'), 'lg_pct': r.get('BIGDEAL_NET_RATIO'),
+                'md_net': r.get('MIDDEAL_NET'), 'md_pct': r.get('MIDDEAL_NET_RATIO'),
+                'sm_net': r.get('SMALLDEAL_NET'), 'sm_pct': r.get('SMALLDEAL_NET_RATIO'),
+                'leader': r.get('MAX_NETINFLOW_SEC'),
+                'amount': None, 'up': None, 'down': None, 'leader_pct': None,
+                'main_net5': None, 'main_pct5': None, 'main_net10': None, 'main_pct10': None,
+                'source': 'eastmoney-datacenter',
+            })
+    return out
+
+
+def em_board_fund_flow(kind='concept', max_pages=6, verbose=False, date_str=None):
     """东财**板块列表接口**取板块资金流（行业板块 m:90+t:2 / 概念板块 m:90+t:3）。
 
     每块给：今日/5日/10日 主力净额与净占比、超大单/大单/中单/小单四档、涨跌幅、成交额、
@@ -676,6 +724,13 @@ def em_board_fund_flow(kind='concept', max_pages=6, verbose=False):
     口径：主力＝东财自己的定义（超大单＋大单净额），不是交易所官方数据，各家口径不完全一致；
     只用来互证板块真假，不改买点与仓位。收盘后取；节点断连就换节点重试；全失败返回 []。
     """
+    # 节点 0：东财数据中心报表（本机 push2 被网关拦时的**东财同源**替代，仍属东财板块列表体系，可回补历史日）
+    dc = em_board_fund_flow_dc(kind, date_str=date_str)
+    if dc:
+        if verbose:
+            print('[板块资金流] %s 走东财数据中心报表，%d 个板块（5日/10日/成交额/涨跌家数报表未提供→留空）'
+                  % (kind, len(dc)))
+        return dc
     fs = 'm:90+t:3' if kind == 'concept' else 'm:90+t:2'
     fields = ','.join(FF_FIELDS.values())
     out, pn, err = [], 1, None

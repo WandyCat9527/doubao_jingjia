@@ -443,13 +443,22 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                 _row, _hit = _flow_idx[_nm], _nm
                 break
         if _row:
-            L.append('   资金流互证（东财板块列表·%s）：主力净额%s亿、净占比%s%%；5日%s亿、10日%s亿；'
-                     '超大单%s亿/大单%s亿/中单%s亿/小单%s亿；板块涨跌%s/%s家、领涨%s。'
-                     % (b(_hit), _row.get('main_net_yi'), _row.get('main_pct'),
-                        _row.get('main_net5_yi'), _row.get('main_net10_yi'),
-                        _row.get('xl_net_yi'), _row.get('lg_net_yi'),
-                        _row.get('md_net_yi'), _row.get('sm_net_yi'),
-                        _row.get('up'), _row.get('down'), b(_row.get('leader') or '未核实')))
+            def _n(v, unit='亿'):
+                return ('%s%s' % (v, unit)) if v is not None else '未核实'
+
+            def _p(v):
+                return ('%.2f%%' % float(v)) if v is not None else '未核实'
+
+            _ud = ('涨跌%s/%s家' % (_row.get('up'), _row.get('down'))
+                   if (_row.get('up') is not None or _row.get('down') is not None)
+                   else '涨跌幅%s（家数未核实）' % _p(_row.get('pct')))
+            L.append('   资金流互证（东财板块列表·%s）：主力净额%s、净占比%s；5日%s、10日%s（数据中心报表未提供该两列，'
+                     'push2 本机 503）；超大单%s/大单%s/中单%s/小单%s；%s、领涨%s。'
+                     % (b(_hit), _n(_row.get('main_net_yi')), _p(_row.get('main_pct')),
+                        _n(_row.get('main_net5_yi')), _n(_row.get('main_net10_yi')),
+                        _n(_row.get('xl_net_yi')), _n(_row.get('lg_net_yi')),
+                        _n(_row.get('md_net_yi')), _n(_row.get('sm_net_yi')),
+                        _ud, b(_row.get('leader') or '未核实')))
         else:
             L.append('   资金流互证：**未核实**（%s）。不编数据；板块真假只靠涨停梯队与一字助攻，'
                      '资金流缺位不得当反证。' % (_flow_note or '该组无对应东财板块行'))

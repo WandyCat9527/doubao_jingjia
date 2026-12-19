@@ -194,6 +194,37 @@ def build_zip(date_str, with_baseline=True, out_dir=None):
     return zp, {'ok': True, 'manifest': manifest}
 
 
+def resolve_direct_url(url, timeout=20):
+    """把 aka 短链换成百度网盘能拉的直链。
+
+    为什么必须换：aka.doubaocdn.com/s/xxx 是 **302 跳转**（HEAD 一律 404），
+    百度侧不跟随跳转 → file_upload_by_url 报 errno 1003。
+    跳转后的 p6-flow-sign.byteimg.com 签名直链 HEAD 200、带 content-type，
+    直接把它交给 file_upload_by_url 就成（2026-12-19 实测通过，426KB zip 一次成功）。
+    """
+    import subprocess
+    def _head_ok(u):
+        try:
+            r = subprocess.run(['curl', '-sI', '-m', '15', u], capture_output=True, text=True, timeout=20)
+            return r.stdout.startswith('HTTP/1.1 200') or r.stdout.startswith('HTTP/2 200')
+        except Exception:
+            return False
+
+    if _head_ok(url):
+        return url, '原链接 HEAD 200，可直接用'
+    try:
+        r = subprocess.run(['curl', '-s', '-o', '/dev/null', '-m', str(timeout), '-w', '%{redirect_url}', url],
+                           capture_output=True, text=True, timeout=timeout + 5)
+        loc = (r.stdout or '').strip()
+    except Exception as e:
+        return None, '取跳转失败: %s' % e
+    if not loc:
+        return None, '没有拿到 302 跳转目标（该链接可能不是短链，或短链失效）'
+    if not _head_ok(loc):
+        return loc, '拿到跳转地址但 HEAD 非 200，交上去可能仍失败（先试）'
+    return loc, '已换成签名直链（HEAD 200）'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'))
@@ -201,7 +232,14 @@ def main():
     ap.add_argument('--with-baseline', action='store_true')
     ap.add_argument('--zip', action='store_true', help='打成一个压缩包再传（推荐，定时默认走这个）')
     ap.add_argument('--upload', action='store_true', help='配合 --zip：打包后上传，缺工具则跳过')
+    ap.add_argument('--resolve-url', help='把 aka 短链换成网盘可拉的直链后打印（供 file_upload_by_url 用）')
     a = ap.parse_args()
+
+    if a.resolve_url:
+        u, why = resolve_direct_url(a.resolve_url)
+        print('[解析] %s' % why)
+        print(u or '')
+        return 0 if u else 1
 
     if a.zip:
         zp, info = build_zip(a.date, with_baseline=(a.with_baseline or True))

@@ -38,9 +38,10 @@ case "$ACTION" in
     echo "[close] $(_date_now) 引擎完成，出报告"
     python3 review_report.py --date "$_d"
     echo "[close] $(_date_now) 报告与邮件完成，开始网盘归档"
-    # 网盘归档（用户 2026-12-19 定：百度网盘 /jingjia/<M月D日>/）。缺工具则跳过、不影响收盘结果。
+    # 网盘归档（用户 2026-12-19 定：百度网盘 /jingjia/<M月D日>/，统一打成一个压缩包上传）
+    # 缺 rclone/BaiduPCS-Go 则跳过、不影响收盘结果
     set +e
-    python3 hidden_files/baidu_archive.py --date "$_d"
+    python3 hidden_files/baidu_archive.py --date "$_d" --zip --upload
     echo "[close] $(_date_now) 归档步骤结束（失败不影响复盘交付）"
     set -e
     echo "[close] $(_date_now) 全部完成"

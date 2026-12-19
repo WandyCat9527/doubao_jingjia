@@ -50,6 +50,8 @@ def collect(date_str):
     # 当日竞价/判定/取数落到 prep 的文件
     for pat in ('*_%s.json' % date_str, '*_%s.md' % date_str, '*_%s.txt' % date_str):
         for p in sorted(glob.glob(os.path.join(HERE, 'data', 'prep', pat))):
+            if os.path.basename(p).startswith('archive_manifest'):
+                continue   # 清单本身不进包，包里统一由 MANIFEST.json 承载
             items.append((p, 'prep/' + os.path.basename(p)))
     # 次日预备文件：文件名里是"下一交易日"，比 date_str 晚；补跑历史时 mtime 会落在今天，
     # 所以按"文件名日期 ∈ [date_str, date_str+7天]"挑，不按 mtime（否则补跑会漏，正是 12-18 的情况）
@@ -156,12 +158,67 @@ def upload(items, date_str, dry=False):
                          '不影响收盘复盘与邮件）')
 
 
+def build_zip(date_str, with_baseline=True, out_dir=None):
+    """把当日归档数据打成一个 zip（用户 2026-12-19 定：统一一个包更省事）。
+
+    包里结构：reports/、prep/、baseline/、logs/，外加 MANIFEST.json（路径、字节数、sha256 前16位）。
+    26 个文件 2.2MB → 压缩后约 0.41MB，一次上传就完，失败重试也简单。
+    """
+    import hashlib
+    import zipfile
+    items = collect(date_str)
+    if with_baseline:
+        items += baseline(date_str)
+    if not items:
+        return None, {'ok': False, 'note': '当日没有可归档文件'}
+    out_dir = out_dir or os.path.join(HERE, 'data', 'prep')
+    os.makedirs(out_dir, exist_ok=True)
+    zp = os.path.join(out_dir, '%s-数据归档.zip' % _md(date_str))
+
+    def _sha(p, chunk=1 << 20):
+        h = hashlib.sha256()
+        with open(p, 'rb') as f:
+            for b in iter(lambda: f.read(chunk), b''):
+                h.update(b)
+        return h.hexdigest()
+
+    manifest = {'date': date_str, 'files': [], 'total_bytes': 0}
+    with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for src, rel in items:
+            z.write(src, rel)
+            sz = os.path.getsize(src)
+            manifest['files'].append({'path': rel, 'bytes': sz, 'sha256': _sha(src)[:16]})
+            manifest['total_bytes'] += sz
+        z.writestr('MANIFEST.json', json.dumps(manifest, ensure_ascii=False, indent=1))
+    manifest['zip_bytes'] = os.path.getsize(zp)
+    return zp, {'ok': True, 'manifest': manifest}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'))
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--with-baseline', action='store_true')
+    ap.add_argument('--zip', action='store_true', help='打成一个压缩包再传（推荐，定时默认走这个）')
+    ap.add_argument('--upload', action='store_true', help='配合 --zip：打包后上传，缺工具则跳过')
     a = ap.parse_args()
+
+    if a.zip:
+        zp, info = build_zip(a.date, with_baseline=(a.with_baseline or True))
+        if not info.get('ok'):
+            print('[打包] %s' % info.get('note'))
+            return 2
+        m = info['manifest']
+        print('[打包] %s' % zp)
+        print('       文件 %d 个，原始 %.2f MB → 压缩 %.2f MB' % (
+            len(m['files']), m['total_bytes'] / 1048576.0, m['zip_bytes'] / 1048576.0))
+        if a.upload:
+            way, ok, fails, note = upload([(zp, os.path.basename(zp))], a.date)
+            print('[上传] 方式=%s 成功=%d 说明=%s' % (way or '无', ok, note))
+            if fails:
+                print('[上传] 失败：%s' % fails[:2])
+                return 1
+        return 0
 
     items = collect(a.date)
     if a.with_baseline:

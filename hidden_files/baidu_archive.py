@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""百度网盘归档（本机执行，rclone / BaiduPCS-Go 二选一）。
+
+为什么不是走对话侧的网盘 MCP：MCP 的 file_upload_by_url 拉不到 aka 短链（errno 1003），
+file_upload_by_content 又限制单文件 2 万字符——当天的收盘复盘就 2.8 万字符、池子 16.6 万、
+review_analysis 31.6 万，全部超限。所以**全量归档只能在本机用命令行工具做**，
+MCP 只适合偶尔传一两个小文本。
+
+目录约定（用户 2026-12-19 定）：网盘 `/jingjia/<M月D日>/`，例如 `/jingjia/12月18日/`。
+
+用法：
+    python3 hidden_files/baidu_archive.py                  # 归档今天
+    python3 hidden_files/baidu_archive.py --date 2026-12-18
+    python3 hidden_files/baidu_archive.py --dry-run        # 只列清单不上传
+    python3 hidden_files/baidu_archive.py --with-baseline  # 连 _起点数据/<date> 基线原件一起归档
+
+配置：改下面 BASE_REMOTE_DIR 两处即可；工具不在 PATH 时**不报错、跳过**，不影响收盘任务。
+"""
+import argparse
+import datetime
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+
+BASE_REMOTE_DIR = '/jingjia'      # 网盘里的归档根目录
+RCLONE_REMOTE = ''                # 留空=自动探测（listremotes 里含 baidu 的；再不行取第一个）
+CONFLICT = 'ignore'               # ignore=同名保留网盘旧版；overwrite=本地覆盖网盘
+
+
+def _md(date_str):
+    d = datetime.date(*[int(x) for x in date_str.split('-')])
+    return '%d月%d日' % (d.month, d.day)
+
+
+def collect(date_str):
+    """当日要归档的文件清单：(本地绝对路径, 网盘内相对名)。"""
+    label = _md(date_str)
+    items = []
+    for name in ('%s收盘复盘.md' % label, '%s中午复盘.md' % label):
+        p = os.path.join(HERE, 'data', 'reports', name)
+        if os.path.exists(p):
+            items.append((p, name))
+    # 当日竞价/判定/取数落到 prep 的文件
+    for pat in ('*_%s.json' % date_str, '*_%s.md' % date_str, '*_%s.txt' % date_str):
+        for p in sorted(glob.glob(os.path.join(HERE, 'data', 'prep', pat))):
+            items.append((p, 'prep/' + os.path.basename(p)))
+    # 次日预备文件：文件名里是"下一交易日"，比 date_str 晚；补跑历史时 mtime 会落在今天，
+    # 所以按"文件名日期 ∈ [date_str, date_str+7天]"挑，不按 mtime（否则补跑会漏，正是 12-18 的情况）
+    _d0 = datetime.date(*[int(x) for x in date_str.split('-')])
+    for p in sorted(glob.glob(os.path.join(HERE, 'data', 'prep', 'next_auction_prep_*.json'))):
+        m = re.search(r'(\d{4})-(\d{2})-(\d{2})', os.path.basename(p))
+        if not m:
+            continue
+        fd = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if 0 <= (fd - _d0).days <= 7:
+            items.append((p, 'prep/' + os.path.basename(p)))
+    # 当日的竞价结论报告（命名是 <下一交易日>竞价结论.md）
+    for p in sorted(glob.glob(os.path.join(HERE, 'data', 'reports', '*竞价结论.md'))):
+        if datetime.date.fromtimestamp(os.path.getmtime(p)).strftime('%Y-%m-%d') == date_str:
+            items.append((p, os.path.basename(p)))
+    # 池子主文件（每日覆盖，归档当日版本）
+    p = os.path.join(HERE, 'data', 'new_high_pool.json')
+    if os.path.exists(p):
+        items.append((p, 'new_high_pool.json'))
+    # 当日日志片段
+    for p in sorted(glob.glob(os.path.join(HERE, 'logs', '*.log'))):
+        if datetime.date.fromtimestamp(os.path.getmtime(p)).strftime('%Y-%m-%d') == date_str:
+            items.append((p, 'logs/' + os.path.basename(p)))
+    return items
+
+
+def baseline(date_str):
+    """起点数据（只读基线）原件，--with-baseline 时才归档。"""
+    d = date_str.replace('-', '')
+    root = os.path.join(HERE, '_起点数据', d)
+    out = []
+    if os.path.isdir(root):
+        for p in sorted(glob.glob(os.path.join(root, '*'))):
+            out.append((p, 'baseline/' + os.path.basename(p)))
+    return out
+
+
+def find_rclone():
+    exe = shutil.which('rclone')
+    if not exe:
+        return None, None
+    remote = RCLONE_REMOTE
+    if not remote:
+        try:
+            out = subprocess.run([exe, 'listremotes'], capture_output=True, text=True, timeout=20).stdout
+            names = [x.strip().rstrip(':') for x in out.splitlines() if x.strip()]
+            cand = [n for n in names if 'baidu' in n.lower() or 'pan' in n.lower()]
+            remote = (cand or names or [''])[0]
+        except Exception:
+            remote = ''
+    return (exe, remote) if remote else (exe, None)
+
+
+def upload(items, date_str, dry=False):
+    """返回 (方式, 成功数, 失败列表, 说明)。"""
+    if not items:
+        return None, 0, [], '当日没有可归档文件'
+    label = _md(date_str)
+    target_rel = '%s/%s' % (BASE_REMOTE_DIR.strip('/'), label)
+
+    exe, remote = find_rclone()
+    if exe and remote:
+        if dry:
+            return 'rclone', 0, [], 'dry-run：将上传 %d 个文件到 %s:%s' % (len(items), remote, target_rel)
+        fails = []
+        tmp = os.path.join(HERE, 'data', 'prep', '.archive_stage')
+        os.makedirs(tmp, exist_ok=True)
+        # 先按网盘结构在本地铺一份软链目录，再整目录 copy，减少调用次数
+        for src, rel in items:
+            dst = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.lexists(dst):
+                os.remove(dst)
+            os.symlink(src, dst)
+        cmd = [exe, 'copy', tmp, '%s:%s' % (remote, target_rel), '--transfers', '4']
+        if CONFLICT == 'ignore':
+            cmd.append('--ignore-existing')
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+            if r.returncode != 0:
+                fails.append('rclone: %s' % (r.stderr or r.stdout)[-500:])
+        except Exception as e:
+            fails.append('rclone 异常: %s' % e)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return 'rclone', len(items) - len(fails), fails, '%s:%s' % (remote, target_rel)
+
+    for exe_name in ('BaiduPCS-Go', 'baidupcs-go'):
+        exe2 = shutil.which(exe_name)
+        if exe2:
+            if dry:
+                return exe_name, 0, [], 'dry-run：将上传 %d 个文件到 %s' % (len(items), target_rel)
+            fails = []
+            for src, rel in items:
+                try:
+                    r = subprocess.run([exe2, 'upload', src, '%s/%s' % ('/' + target_rel, os.path.dirname(rel))],
+                                       capture_output=True, text=True, timeout=600)
+                    if r.returncode != 0:
+                        fails.append('%s: %s' % (rel, (r.stderr or r.stdout)[-200:]))
+                except Exception as e:
+                    fails.append('%s: %s' % (rel, e))
+            return exe_name, len(items) - len(fails), fails, '/' + target_rel
+
+    return None, 0, [], ('本机没有 rclone / BaiduPCS-Go，跳过归档（装好其中之一并完成授权后自动生效；'
+                         '不影响收盘复盘与邮件）')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'))
+    ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--with-baseline', action='store_true')
+    a = ap.parse_args()
+
+    items = collect(a.date)
+    if a.with_baseline:
+        items += baseline(a.date)
+
+    manifest = {
+        'date': a.date,
+        'archive_dir': '%s/%s' % (BASE_REMOTE_DIR.strip('/'), _md(a.date)),
+        'files': [{'local': s, 'remote': r, 'size': os.path.getsize(s)} for s, r in items],
+        'total_bytes': sum(os.path.getsize(s) for s, _ in items),
+    }
+    mp = os.path.join(HERE, 'data', 'prep', 'archive_manifest_%s.json' % a.date)
+    if items:
+        json.dump(manifest, open(mp, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+        items.append((mp, 'archive_manifest.json'))
+
+    way, ok, fails, note = upload(items, a.date, dry=a.dry_run)
+    print('[归档] %s 文件 %d 个 / %.1f MB → %s' % (
+        a.date, len(items), manifest['total_bytes'] / 1048576.0, manifest['archive_dir']))
+    for s, r in items:
+        print('   - %s  (%d B)' % (r, os.path.getsize(s)))
+    print('[归档] 方式=%s 成功=%d 说明=%s' % (way or '无', ok, note))
+    if fails:
+        print('[归档] 失败 %d 项：%s' % (len(fails), fails[:3]))
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

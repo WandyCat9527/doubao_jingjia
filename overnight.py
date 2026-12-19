@@ -40,12 +40,20 @@ PREP_DIR = os.path.join(HERE, 'data', 'prep')
 REPORT_DIR = os.path.join(HERE, 'data', 'reports')
 
 # 美股指数代码 → 展示名称 / 新浪页面链接
+# 外盘：主源腾讯（qt.gtimg.cn，实测通），回退新浪美股（hq.sinajs.cn，本机 403 时自动跳过）
 US_INDEX_META = [
+    ('usDJI', '道琼斯工业指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.DJI.html'),
+    ('usIXIC', '纳斯达克综合指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.IXIC.html'),
+    ('usINX', '标普500指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.INX.html'),
+    ('usSOXX', '费城半导体（SOXX ETF 代指，指数腾讯无）', 'https://stock.finance.sina.com.cn/usstock/quotes/.SOX.html'),
+]
+US_INDEX_META_SINA = [
     ('gb_dji', '道琼斯工业指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.DJI.html'),
     ('gb_ixic', '纳斯达克综合指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.IXIC.html'),
     ('gb_inx', '标普500指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.INX.html'),
     ('gb_sox', '费城半导体指数', 'https://stock.finance.sina.com.cn/usstock/quotes/.SOX.html'),
 ]
+US_INDEX_TENCENT = ('usDJI', 'usIXIC', 'usINX', 'usSOXX')
 
 # 公告筛选关键词：只查与观察单直接相关的四类
 ANN_KEYWORDS = ['异常波动', '风险提示', '监管', '工作函', '关注函', '问询', '澄清', '立案', '留置']
@@ -125,9 +133,47 @@ def load_prep_checked(date_str):
 
 # ============ 2. 美股指数 ============
 
+def _fetch_us_tencent():
+    """腾讯美股指数快照：v_usDJI="200~道琼斯~.DJI~最新价~昨收~今开~...~时间~涨跌额~涨跌幅~..."。"""
+    url = 'https://qt.gtimg.cn/q=' + ','.join(US_INDEX_TENCENT)
+    try:
+        txt = http_get(url, headers={'User-Agent': 'Mozilla/5.0'}, encoding='gb18030')
+    except Exception as e:
+        print('    [警告] 腾讯美股指数抓取失败:', e)
+        return []
+    out = []
+    for line in txt.strip().split(';'):
+        if '="' not in line:
+            continue
+        head, body = line.split('="', 1)
+        code = head.strip().replace('v_', '')
+        f = body.strip().strip('"').split('~')
+        if len(f) < 33:
+            continue
+        meta = next((x for x in US_INDEX_META if x[0] == code), None)
+        if not meta:
+            continue
+        try:
+            value = float(f[3]); prev = float(f[4]); pct = float(f[32])
+            dt_txt = (f[30] or '')[:10]
+        except Exception:
+            continue
+        out.append({'name': meta[1], 'value': value, 'pct': pct, 'prev': prev,
+                    'date': dt_txt or '日期未核实', 'link': meta[2], 'source': '腾讯美股'})
+    return out
+
+
 def fetch_us_indices():
-    """新浪美股实时行情：三大指数 + 费城半导体。返回 [{name, value, pct, date, link}]"""
-    codes = ','.join(x[0] for x in US_INDEX_META)
+    """外盘三大指数＋费城半导体。主源腾讯，失败回退新浪美股。返回 [{name,value,pct,date,link,source}]"""
+    got = _fetch_us_tencent()
+    if got:
+        return got
+    return _fetch_us_sina()
+
+
+def _fetch_us_sina():
+    """新浪美股实时行情（hq.sinajs.cn，本机常 403，仅作回退）。"""
+    codes = ','.join(x[0] for x in US_INDEX_META_SINA)
     url = 'https://hq.sinajs.cn/list=' + codes
     try:
         txt = http_get(url, headers={'Referer': 'https://finance.sina.com.cn/'}, encoding='gb18030')
@@ -140,7 +186,7 @@ def fetch_us_indices():
         if not m:
             continue
         code, body = m.group(1), m.group(2)
-        meta = next((x for x in US_INDEX_META if x[0] == code), None)
+        meta = next((x for x in US_INDEX_META_SINA if x[0] == code), None)
         if not meta or not body:
             continue
         f = body.split(',')
@@ -161,7 +207,7 @@ def fetch_us_indices():
             date_txt = dt.strftime('%Y-%m-%d') if dt else '日期未核实'
             out.append({
                 'name': meta[1], 'value': value, 'pct': pct,
-                'date': date_txt, 'link': meta[2], 'raw_time': bj_time,
+                'date': date_txt, 'link': meta[2], 'raw_time': bj_time, 'source': '新浪美股',
             })
         except Exception:
             continue
@@ -246,10 +292,69 @@ def fetch_announcements(stocks, since_dt, until_dt):
             risk = any(k in (title + ' ' + cols) for k in ANN_RISK_KEYWORDS)
             out.append({
                 'stock': m['name'], 'code': code, 'sector': m['sector'], 'role': m['role'],
+                'source': '东财公告', 'time_precision': 'second',
                 'title': title, 'column': cols.strip(), 'time': disp,
                 'date': disp[:10], 'risk': risk,
                 'link': 'https://data.eastmoney.com/notices/detail/%s/%s.html' % (code, x.get('art_code')),
             })
+    out.sort(key=lambda x: x['time'], reverse=True)
+    return out
+
+
+def fetch_cninfo_announcements(stocks, since_dt, until_dt):
+    """巨潮公告补充互证（数据源用途对照表：公告＝公开信息现查 + 巨潮互证补独有）。
+
+    复用 local/cninfo_announcements.py 的 orgId 缓存与官方 query 接口，逐只查窗口内公告，
+    同样只留四类相关公告（异常波动/风险提示/监管/问询/立案/留置）。失败静默返回 []，不影响主流程。
+    """
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local', 'cninfo_announcements.py')
+    if not os.path.exists(path):
+        return []
+    try:
+        spec = importlib.util.spec_from_file_location('cninfo_ann', path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mapping = mod.load_map()
+    except Exception as e:
+        print('    [警告] 巨潮 orgId 映射不可用:', e)
+        return []
+    days = max(1, (until_dt - since_dt).days + 1)
+    out, seen = [], set()
+    for s in stocks:
+        code = s.get('code')
+        meta = mapping.get(code)
+        if not code or not meta:
+            continue
+        try:
+            r = mod.query(code, meta.get('orgId'), days, 20)
+        except Exception:
+            continue
+        for a in (r.get('announcements') or []):
+            when = a.get('time')
+            if not when:
+                continue
+            try:
+                dt = datetime.datetime.strptime(when, '%Y-%m-%d %H:%M')
+            except Exception:
+                continue
+            if dt < since_dt or dt > until_dt:
+                continue
+            title = a.get('title') or ''
+            if not any(k in title for k in ANN_KEYWORDS):
+                continue
+            key = (code, title)
+            if key in seen:
+                continue
+            seen.add(key)
+            _nm = s.get('name') or ''
+            if _nm and not re.match(r'^[^:：]{1,10}[:：]', title):
+                title = '%s:%s' % (_nm, title)
+            out.append({'stock': _nm, 'code': code, 'sector': s.get('sector'),
+                        'role': s.get('role'), 'title': title, 'column': a.get('type') or '',
+                        'time': when, 'date': when[:10],'time_precision': 'minute' if len(when) > 10 else 'day',
+                        'risk': any(k in title for k in ANN_RISK_KEYWORDS),
+                        'link': a.get('url'), 'source': '巨潮'})
     out.sort(key=lambda x: x['time'], reverse=True)
     return out
 
@@ -296,8 +401,104 @@ def match_sectors(title, kw_map):
     return [s for s, kws in kw_map.items() if any(k in title for k in kws)]
 
 
-def fetch_policy_news(sectors, since_ts, until_ts, max_pages=25):
-    """新浪财经滚动新闻，窗口内、与主线直接相关、且非个股/盘面复盘噪音的条目。"""
+def fetch_policy_news(sectors, since_ts, until_ts, max_pages=6):
+    """政策与行业消息。主源东财 7×24 快讯（newsapi.eastmoney.com，实测通），
+    回退新浪财经滚动（feed.mix.sina.com.cn，本机常 403）。
+
+    过滤：窗口内 → 主线关键词匹配 → 带政策/行业线索 → 剔港股/收评/评级等噪音 → 标记传闻词。
+    """
+    kw_map = {s: concept_keywords(s) for s in sectors}
+    noise_words = ['恒指', '恒科', '港股', '午评', '收评', '早评', '早盘', '午盘', '盘中', '收盘', '开盘',
+                   '低开', '高开', '涨超', '跌超', '大涨', '大跌', '涨幅', '跌幅', '个股', '评级', '目标价',
+                   '授出', '每股作价', '获.*增持', '董事会', '股东大会', '招股']
+    out, seen = [], set()
+
+    # ── 主源：东财 7×24 快讯（按页翻，直到超出窗口）
+    for page in range(1, max_pages + 1):
+        url = ('https://newsapi.eastmoney.com/kuaixun/v1/getlist_102_ajaxResult_50_%d_.html' % page)
+        try:
+            txt = http_get(url, headers={'User-Agent': 'Mozilla/5.0',
+                                        'Referer': 'https://finance.eastmoney.com/'})
+            j = json.loads(re.sub(r'^var ajaxResult=', '', txt.strip()).rstrip(';'))
+        except Exception:
+            break
+        lives = j.get('LivesList') or []
+        if not lives:
+            break
+        oldest = None
+        for x in lives:
+            t_txt = x.get('showtime') or x.get('ordertime') or ''
+            try:
+                dt = datetime.datetime.strptime(t_txt[:19], '%Y-%m-%d %H:%M:%S')
+            except Exception:
+                continue
+            ts = dt.timestamp()
+            oldest = ts if oldest is None else min(oldest, ts)
+            if ts < since_ts or ts > until_ts:
+                continue
+            title = (x.get('title') or x.get('simtitle') or '').strip()
+            url_x = x.get('url_w') or x.get('url_m') or ''
+            if not title or not url_x or url_x in seen:
+                continue
+            if any(re.search(w, title) for w in noise_words):
+                continue
+            matched = match_sectors(title, kw_map)
+            if not matched:
+                continue
+            if not any(c in title for c in POLICY_CUES):
+                continue
+            seen.add(url_x)
+            out.append({'title': title, 'url': url_x, 'time': dt.strftime('%Y-%m-%d %H:%M'),
+                        'sectors': matched, 'rumor': any(w in title for w in RUMOR_WORDS),
+                        'sentiment': news_sentiment(title), 'source': '东财7×24快讯'})
+        if oldest is not None and oldest < since_ts:
+            break
+
+    # ── 回退：新浪财经滚动（403 时静默跳过）
+    if not out:
+        for page in range(1, 25):
+            url = ('https://feed.mix.sina.com.cn/api/roll/get?pageid=153&lid=2516&num=50&page=%d' % page)
+            try:
+                txt = http_get(url, headers={'User-Agent': 'Mozilla/5.0',
+                                            'Referer': 'https://finance.sina.com.cn/'})
+                j = json.loads(txt)
+            except Exception:
+                break
+            data = (j.get('result') or {}).get('data') or []
+            if not data:
+                break
+            oldest = None
+            for x in data:
+                try:
+                    ts = int(x.get('ctime'))
+                except Exception:
+                    continue
+                oldest = ts if oldest is None else min(oldest, ts)
+                if ts < since_ts or ts > until_ts:
+                    continue
+                title = x.get('title') or ''
+                url_x = x.get('url') or ''
+                if not title or not url_x or url_x in seen:
+                    continue
+                if news_is_noise(title) or any(re.search(w, title) for w in noise_words):
+                    continue
+                matched = match_sectors(title, kw_map)
+                if not matched or not any(c in title for c in POLICY_CUES):
+                    continue
+                seen.add(url_x)
+                out.append({'title': title, 'url': url_x,
+                            'time': datetime.datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M'),
+                            'sectors': matched, 'rumor': any(w in title for w in RUMOR_WORDS),
+                            'sentiment': news_sentiment(title), 'source': '新浪滚动'})
+            if oldest is not None and oldest < since_ts:
+                break
+
+    out.sort(key=lambda x: x.get('time') or '', reverse=True)
+    return out[:10]
+
+
+def _fetch_policy_news_sina_only(sectors, since_ts, until_ts, max_pages=25):
+    """[备用] 新浪财经滚动新闻。新浪 feed 本机 403，已并入 fetch_policy_news 作回退。"""
     kw_map = {s: concept_keywords(s) for s in sectors}
     # 盘面复盘/港股个股噪音：不算“政策与行业消息”
     noise_words = ['恒指', '恒科', '港股', '午评', '收评', '早评', '早盘', '午盘', '盘中', '收盘', '开盘',
@@ -420,6 +621,8 @@ def build_facts(date_str, prep, analysis, us, anns, news):
                  'time': u.get('time')} for u in (us or [])],
         '公告': [{'time': x.get('time'), 'title': x.get('title'), 'type': x.get('type'),
                  'sector': x.get('sector'), 'risk': bool(x.get('risk')),
+                 'source': x.get('source') or '东财公告',
+                 'time_precision': x.get('time_precision') or 'second',
                  'summary': x.get('summary')} for x in (anns or [])],
         '政策消息': [{'time': x.get('time'), 'title': x.get('title'),
                     'sectors': x.get('sectors'), 'sentiment': x.get('sentiment'),
@@ -736,7 +939,20 @@ def main():
         stocks = build_watchlist(prep, analysis)
         print('[3] 查询观察单公司公告（%d 只）...' % len(stocks))
         anns = fetch_announcements(stocks, since, until)
-        print('    命中相关公告 %d 条' % len(anns))
+        print('    东财公告命中 %d 条' % len(anns))
+        # 巨潮补充互证：只补东财没有的"独有公告"
+        _cn = fetch_cninfo_announcements(stocks, since, until)
+        def _norm(a):
+            t = (a.get('title') or '').strip()
+            return (a.get('code'), re.sub(r'^[^:：]{1,10}[:：]', '', t))
+
+        _have = set(_norm(a) for a in anns)
+        _add = [x for x in _cn if _norm(x) not in _have]
+        if _add:
+            print('    巨潮补充独有公告 %d 条（东财已含 %d 条）' % (len(_add), len(_cn) - len(_add)))
+            anns = sorted(anns + _add, key=lambda x: x['time'], reverse=True)
+        else:
+            print('    巨潮互证：无独有公告（巨潮命中 %d 条均已在东财）' % len(_cn))
     else:
         print('[3] 跳过公司公告查询（预备名单未核实）')
 

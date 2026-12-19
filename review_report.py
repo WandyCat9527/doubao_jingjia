@@ -48,6 +48,10 @@ def pct(x, plus=True):
     return ('%+.2f%%' % x) if plus else ('%.2f%%' % x)
 
 
+def _sgn(x):
+    return '未核实' if x is None else ('%+.2f' % x)
+
+
 def index_overview(date_str):
     """市场总览：指数收盘涨跌幅。
 
@@ -1056,6 +1060,33 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
         evidence=dict(_ev, 核心=[a['concept'] for a in analyses[:3]]),
         hint='按角色归池，不按涨跌；风险池必须写负反馈事实'))
 
+    # ===== 形态候选（脚本筛事实，判定见第十四章） =====
+    _rv = {}
+    _rv_fp = sandbox.redirect(os.path.join(HERE, 'data', 'prep',
+                                           'reversal_candidates_%s.json' % date_str))
+    if os.path.exists(_rv_fp):
+        try:
+            _rv = json.load(open(_rv_fp, encoding='utf-8'))
+        except Exception:
+            _rv = {}
+    L.append('**形态候选（日内反转·脚本筛，只给事实）**：口径 振幅≥8%、收盘≥当日最高×0.99、'
+             '最低≤昨收×0.96、成交额≥5亿。是否录入观察名单由第十四章判定，'
+             '**反转票不计一字助攻、不影响仓位档**。')
+    L.append('')
+    _rv_rows = (_rv or {}).get('rows') or []
+    if _rv_rows:
+        for r in _rv_rows[:10]:
+            L.append('- %s（%s）：%s，振幅 %s%%，最低 %s%%，收盘距最高 %s%%，成交 %s 亿，%s' % (
+                b(r.get('name')), r.get('code'), pct(r.get('涨幅%')), r.get('振幅%'),
+                _sgn(r.get('最低距昨收%')), _sgn(r.get('收盘距最高%')), r.get('成交额亿'),
+                (r.get('东财行业') or '').split('-')[-1] or '未核实'))
+        L.append('')
+        L.append('*共 %d 只（扫描 %d 只）。要复跑：`python3 -m common.reversal %s`*' % (
+            (_rv or {}).get('候选数') or len(_rv_rows), (_rv or {}).get('扫描只数') or 0, date_str))
+    else:
+        L.append('**未核实**：本日未跑 `python3 -m common.reversal %s`，形态候选缺失（不编造）。' % date_str)
+    L.append('')
+
     # ===== 十一、午间判断验证 =====
     L.append('## 十一、午间判断验证')
     L.append('')
@@ -1090,6 +1121,43 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
             L.append('- %s：%s。' % (b(n), res))
         L.append('- 口径：只说对错与结果，不改写中午原文。')
     L.append('')
+
+    # 午间判断逐条结账需要的原文（中午报告存在才读，缺失不编造）
+    _noon_md = ''
+    _noon_path = (extra.get('noon') or {}).get('path') or ''
+    _noon_label = '%d月%d日' % (int(date_str[5:7]), int(date_str[8:10]))
+    for _cand in (_noon_path,
+                  sandbox.redirect(os.path.join(HERE, 'data', 'reports', '%s中午复盘.md' % _noon_label))):
+        if _cand and os.path.exists(_cand):
+            try:
+                _noon_md = open(_cand, encoding='utf-8').read()
+                break
+            except Exception:
+                pass
+    _keeps = []
+    if _noon_md:
+        for line in _noon_md.split('\n'):
+            if any(k in line for k in ('下午只看', '盯三件', '证伪条件', '直接放弃',
+                                       '在加强', '在退', '明日上午', '明日竞价')):
+                t = line.strip().lstrip('-*• ').strip()
+                if 8 < len(t) < 260:
+                    _keeps.append(re.sub(r'[*#]', '', t))
+    L.append(GATE.ask('ch11_午间验证', '第十一章 午间判断验证',
+        '把中午的判断逐条拿收盘结果结账：判对的、判错的、判超前或判滞后的各是哪些，错在哪一条触发条件',
+        evidence=dict(_ev,
+                      午间关键判断=(_keeps[:8] or ['未核实：中午报告未解析到关键判断句']),
+                      午间待确认板块=(extra.get('noon') or {}).get('names') or [],
+                      收盘实际={
+                          '涨停': (extra.get('lu_names') or [])[:15],
+                          '跌停': (extra.get('ld_names') or [])[:10],
+                          '断板高标': [x.get('name') for x in (extra.get('broken_high') or [])][:8],
+                          '板块家数': {a['concept']: a.get('涨停家数') for a in analyses[:6]},
+                      },
+                      形态候选=[{'name': r.get('name'), '涨幅%': r.get('涨幅%'), '振幅%': r.get('振幅%'),
+                                '最低距昨收%': r.get('最低距昨收%'), '行业': r.get('东财行业')}
+                               for r in (_rv_rows or [])][:8]),
+        hint='逐条结账，不许笼统说"基本符合"；每条给 对/错一半/判早/判晚，并写归因（高度、家数、封板质量、助攻）；'
+             '中午没提的异动（形态股、跌停扩散）也要点出来；不改写中午原文'))
 
     # ===== 十二、昨日竞价备选验证 =====
     L.append('## 十二、昨日竞价备选验证')
@@ -1229,8 +1297,15 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                                          for x in (a.get('all_stocks') or [])][:12]}
                              for a in analyses[:6]],
                       风险候选=[{'name': x.get('name'), 'concept': x.get('concept')}
-                              for x in (extra.get('broken') or [])][:8]),
+                              for x in (extra.get('broken') or [])][:8],
+                      形态候选=[{'name': r.get('name'), '涨幅%': r.get('涨幅%'),
+                              '振幅%': r.get('振幅%'), '最低距昨收%': r.get('最低距昨收%'),
+                              '收盘距最高%': r.get('收盘距最高%'), '成交额亿': r.get('成交额亿'),
+                              '行业': r.get('东财行业'), '分时': r.get('分时')}
+                             for r in (_rv_rows or [])][:10]),
         hint='类别固定不能自创、不能合并；个股每天按盘面重分；龙头必须标几板+5日涨幅+次日竞价预期；'
+             '形态候选里命中本组主线的日内反转票，可以录进该组「低位助攻」并写明低点%/收盘%/振幅/成交额，'
+             '但必须注明"盘中拉升不作买点"；反转票不计一字助攻、不影响仓位档；'
              '某类没有就写「无」，不许凑数；同时按固定框架给情景A/B/C 各写触发条件与对应动作'
              '（A情绪修复主线强化→哪个龙头抢筹弱转强+一字助攻才做、仓位多少；B分化震荡→观察为主只看排序不追；'
              'C退潮走弱→放弃休息、哪些板块降级剔除）'))

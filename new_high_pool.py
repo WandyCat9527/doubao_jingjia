@@ -37,6 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from common import datasource as ds
+from common import concept_filter as cf
 from common import sina_fallback as sf
 
 DATA = sandbox.redirect(os.path.join(HERE, 'data'))
@@ -176,7 +177,10 @@ def attach_tags(stocks):
         if e.get('industry') or sina_ind.get(c):
             src['industry'] += 1
         cons = em_con.get(c) or [r['name'] for r in (sina_con.get(c) or [])]
-        s['concepts'] = ','.join(cons[:6]) if cons else '未核实'
+        # 全量事实 + 题材清洗两套并存（2026-12-19）：截断会漏题材，全量含通道/指数噪声，
+        # 故 concepts=全量留档，concepts_theme=清洗后用于主线匹配与组归属
+        s['concepts'] = cf.join_full(cons)
+        s['concepts_theme'] = cf.join_theme(cons)
         if cons:
             src['concepts'] += 1
     stocks[0]['_tag_source'] = src if stocks else {}

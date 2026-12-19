@@ -25,7 +25,13 @@ def _hist_path():
 
 
 def market_amount():
-    """沪深两市成交额（元→亿元）与环比。历史值来自 data/history/market_amount.jsonl。"""
+    """沪深两市成交额（元→亿元）。主源腾讯指数快照字段37（东财指数成交额在 push2，本机 503），
+    失败回落新浪指数行情。历史值来自 data/history/market_amount.jsonl。"""
+    _ia = ds.index_amount()
+    if _ia and _ia.get('total'):
+        return {'ok': True, 'yi': round(_ia['total'] / 1e8, 1),
+                'sh_yi': round(_ia['sh'] / 1e8, 1), 'sz_yi': round(_ia['sz'] / 1e8, 1),
+                'source': _ia['source']}
     q = ds.sina_quotes(list(IDX.values()))
     total = 0.0
     got = False

@@ -120,7 +120,9 @@ def lifecycle(a):
 def amount_line(extra):
     amt = extra.get('amount') or {}
     if not amt.get('ok'):
-        return '沪深两市成交额**未核实**（新浪指数成交额字段未取到）。'
+        why = amt.get('note') or '指数成交额字段未取到'
+        return ('沪深两市成交额**未核实**（%s；当日收盘跑时主源＝腾讯指数快照字段37，'
+                '历史日因只存实时快照不回溯而写未核实）。' % why)
     yi = amt.get('yi')
     pv_yi = amt.get('prev_yi')
     if pv_yi:
@@ -285,17 +287,40 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
     L.append('## 一、市场宽度与量能')
     L.append('')
     if br.get('ok'):
-        L.append('上涨%d家、下跌%d家、平盘%d家（全市场%d只，新浪 hs_a 快照自算）；涨超5%%共%d只（含临近涨停%d只），跌超5%%共%d只。' % (
-            br['up'], br['down'], br['flat'], br['total'],
-            br['up5'] + br['up9'], br['up9'], br['down5'] + br['down9']))
+        _src = '东财指数涨跌平家数字段（上证/深证分市场）' if br.get('by_market') else '东财涨跌分布接口（两市合计）'
+        L.append('上涨**%d**家、下跌**%d**家、平盘**%d**家（全市场%d只，%s）；**上涨占比%.1f%%**，'
+                 '情绪面板：**%s**（%s）。' % (
+                     br['up'], br['down'], br['flat'], br['total'], _src,
+                     br['up_ratio'], br.get('tone'), br.get('tone_note')))
+        if br.get('by_market'):
+            _bm = '；'.join('%s 涨%d/跌%d/平%d' % (k, v['up'], v['down'], v['flat'])
+                           for k, v in br['by_market'].items())
+            L.append('分市场：%s。' % _bm)
+        else:
+            L.append('分市场（上证/深证各自家数）：**未核实**——该口径要靠东财指数家数字段（push2），'
+                     '本机 push2 全部节点 503，本次用东财涨跌分布接口给两市合计。')
+        if br.get('up5') is not None:
+            L.append('涨超5%%共%d只（其中涨超9%%含涨停%d只）、跌超5%%共%d只（其中跌超9%%含跌停%d只）；'
+                     '涨跌分布档：涨停档%d、跌停档%d。' % (
+                         br['up5'], br['up9'], br['down5'], br['down9'],
+                         br.get('limit_up_in_breadth') or 0, br.get('limit_down_in_breadth') or 0))
     else:
-        L.append('上涨/下跌/平盘家数**未核实**（%s）。' % (br.get('note') or '全市场快照未抓到'))
+        L.append('上涨/下跌/平盘家数**未核实**（%s）。' % (br.get('note') or '东财口径入口不可达'))
     L.append(amount_line(extra))
+    if br.get('ok') and br.get('limit_up_in_breadth') is not None:
+        _lu_n = (extra.get('first_board') or {}).get('total')
+        _cmp = ''
+        if _lu_n is not None:
+            _cmp = '，与东财三池涨停%d只%s' % (_lu_n, '一致' if int(_lu_n) == int(br['limit_up_in_breadth']) else '**不一致，标冲突**')
+        L.append('互证一：东财涨跌分布档11（涨停）%d只、档-11（跌停）%d只%s。' % (
+            br['limit_up_in_breadth'], br.get('limit_down_in_breadth') or 0, _cmp))
     fb = extra.get('first_board') or {}
     if fb.get('ratio') is not None:
         L.append('首板占比%.1f%%（首板%d只 / 涨停%d只）。' % (fb['ratio'], fb['first'], fb['total']))
-    L.append('口径（数据源用途对照表 2026-12-19）：宽度主源＝东财指数涨跌平家数字段，无回退、不自算兜底，'
-             '取不到或为0写未核实；本机 push2 全部节点 503 时即写未核实，不拿新浪快照自算顶替。')
+    L.append('口径（数据源用途对照表 2026-12-19）：宽度取东财自家统计的涨跌平家数——一级为东财指数涨跌平家数字段'
+             '（上证/深证分市场），二级为东财涨跌分布接口（两市合计、可回补历史日，档11＝涨停、档-11＝跌停）；'
+             '都取不到写未核实，**不拿新浪/腾讯逐只行情自算顶替**。'
+             '上涨占比＝上涨÷（上涨＋下跌＋平盘），仅作情绪冷热刻度，不参与买卖判定。')
     L.append('')
 
     _nhp, _pidx = pool_index(date_str)

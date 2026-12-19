@@ -620,25 +620,40 @@ def build_prep(date_str, coll, analyses, emotion):
 
 
 def market_breadth(date_str=None):
-    """收盘全市场盘面：涨跌家数、涨跌幅分布（用新浪 hs_a 全市场快照，实时抓）。
+    """收盘市场宽度（东财口径）：上涨/下跌/平盘家数 → 上涨占比 → 情绪冷热，供第一章与涨停跌停/池子新增互证。
 
-    只做描述统计，不参与任何判定；抓不到返回 ok=False，报告写"未核实"。
+    口径（数据源用途对照表 2026-12-19 + 2026-12-19 晚用户裁定）：
+      · 一级取东财指数涨跌平家数字段（上证/深证分市场）；
+      · 本机 push2 被网关拦（503）时用东财涨跌分布接口顶（同为东财自己统计的家数，不是拿逐只行情自算），
+        只给两市合计，可回补历史日；
+      · 不拿新浪/腾讯全市场快照自算顶替。
     """
-    today = datetime.datetime.now().strftime('%Y-%m-%d')
-    if date_str and date_str != today:
-        return {'ok': False, 'note': '历史日（%s）无法回溯涨跌家数，未核实' % date_str}
-    # 对照表（2026-12-19）：主源＝东财指数家数字段，无回退、不自算兜底；取不到/为0写未核实
-    _em = ds.em_index_breadth()
-    if _em:
-        return {'ok': True, 'up': _em['up'], 'down': _em['down'], 'flat': _em['flat'],
-                'up5': None, 'up9': None, 'under5': None, 'under9': None,
-                'source': '东财指数家数字段（f104/f105/f106）',
-                'note': '涨跌幅分布（≥5%/≥9.7% 等）需全市场逐只，主源未提供时留空，不自算兜底'}
-    # 东财指数家数不可得 → 按对照表**不自算兜底**，直接写未核实（不拿新浪全市场快照自算顶替）
-    return {'ok': False,
-            'source': '东财指数家数字段（本次不可达）',
-            'note': '涨跌家数主源＝东财指数家数字段；本机 push2 全部节点 503，取不到即写未核实，'
-                    '不自行用全市场快照统计顶替（对照表 2026-12-19：市场宽度无回退、不自算兜底）'}
+    b = ds.em_index_breadth(date_str)
+    if not b:
+        return {'ok': False, 'source': '东财指数家数字段 / 东财涨跌分布',
+                'note': '两个东财口径入口本次都不可达，宽度写未核实；不拿全市场快照自算顶替'}
+    buckets = b.get('buckets') or {}
+    up5 = sum(v for k, v in buckets.items() if k in (5, 6, 7, 8, 9, 10, 11)) if buckets else None
+    up9 = sum(v for k, v in buckets.items() if k in (9, 10, 11)) if buckets else None
+    down5 = sum(v for k, v in buckets.items() if k in (-5, -6, -7, -8, -9, -10, -11)) if buckets else None
+    down9 = sum(v for k, v in buckets.items() if k in (-9, -10, -11)) if buckets else None
+    ratio = b.get('up_ratio')
+    if ratio is None:
+        tone, tone_note = '未核实', ''
+    elif ratio >= 60:
+        tone, tone_note = '偏热', '上涨家数占六成以上，普涨，赚钱效应扩散'
+    elif ratio >= 45:
+        tone, tone_note = '中性', '上涨家数四成半到六成，结构性行情，靠个股不靠指数'
+    elif ratio >= 30:
+        tone, tone_note = '偏冷', '上涨家数不足三成半，跌多涨少，亏钱效应占上风'
+    else:
+        tone, tone_note = '冰冷', '上涨家数不足三成，普跌，只在少数主线抱团'
+    return {'ok': True, 'up': b['up'], 'down': b['down'], 'flat': b['flat'], 'total': b['total'],
+            'up_ratio': ratio, 'tone': tone, 'tone_note': tone_note,
+            'up5': up5, 'up9': up9, 'down5': down5, 'down9': down9,
+            'limit_up_in_breadth': b.get('limit_up'), 'limit_down_in_breadth': b.get('limit_down'),
+            'buckets': buckets or None, 'qdate': b.get('qdate'), 'by_market': b.get('by_market'),
+            'source': b.get('source'), 'note': b.get('note')}
 
 
 def dynamic_concepts(coll, limit=8):

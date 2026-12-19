@@ -360,30 +360,109 @@ def _hs_a_page(p, pagesize):
     raise last
 
 
-def em_index_breadth():
-    """东财指数「涨跌平家数」字段（上证指数 secid=1.000001，f104 涨家数/f105 跌家数/f106 平家数）。
+def em_index_breadth(date_str=None):
+    """东财口径市场宽度。
 
-    对照表（2026-12-19）：市场宽度主源＝东财指数家数字段，**无回退、不自算兜底**；
-    取不到或为 0 一律写未核实。返回 dict 或 None。
+    一级：东财**指数涨跌平家数字段**（push2 ulist.np：上证 1.000001 / 深证 0.399001 的 f104/f105/f106）。
+          本机 push2 被网关拦（503）时自动降级。
+    二级：东财**涨跌分布接口**（push2ex getTopicZDFenBu，dpt=wz.ztzt），返回全市场 24 档家数
+          （档 11=涨停、档 -11=跌停），可传 date=YYYYMMDD 回补历史日。此时只有两市合计，
+          沪/深分市场家数记 None（指数家数字段取不到）。
+
+    返回 dict：{'up','down','flat','total','up_ratio','buckets','limit_up','limit_down',
+               'by_market','source','note'}；两者都取不到返回 None。
     """
+    # ── 一级：指数家数字段（按指数，可给沪/深分市场）
     url = ('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001,0.399001'
            '&fields=f12,f14,f104,f105,f106')
+    by_market, up = {}, 0
     try:
         raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'}, retries=1, timeout=8)
+        if not isinstance(raw, dict):
+            diff = ((json.loads(raw) or {}).get('data') or {}).get('diff') or []
+            for d in diff:
+                code_ = str(d.get('f12') or '')
+                u_, d_, f_ = d.get('f104'), d.get('f105'), d.get('f106')
+                if not u_ and not d_:
+                    continue
+                key = '上证' if code_ in ('000001', '1.000001') else ('深证' if code_ == '399001' else code_)
+                by_market[key] = {'up': int(u_ or 0), 'down': int(d_ or 0), 'flat': int(f_ or 0),
+                                  'name': d.get('f14')}
+    except Exception:
+        by_market = {}
+    if by_market:
+        up = sum(v['up'] for v in by_market.values())
+        down = sum(v['down'] for v in by_market.values())
+        flat = sum(v['flat'] for v in by_market.values())
+        total = up + down + flat
+        return {'up': up, 'down': down, 'flat': flat, 'total': total,
+                'up_ratio': round(up / total * 100, 1) if total else None,
+                'buckets': None, 'limit_up': None, 'limit_down': None,
+                'by_market': by_market, 'source': 'eastmoney_index_f104f105f106',
+                'note': '东财指数家数字段（上证/深证分市场）'}
+
+    # ── 二级：涨跌分布（东财 push2ex，全市场合计，可回补历史日）
+    q = 'https://push2ex.eastmoney.com/getTopicZDFenBu?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt'
+    if date_str:
+        q += '&date=%s' % date_str.replace('-', '')
+    try:
+        raw = _http_get(q, headers={'Referer': 'https://quote.eastmoney.com/'}, retries=2, timeout=10)
         if isinstance(raw, dict):
             return None
-        data = json.loads(raw)
-        diff = ((data or {}).get('data') or {}).get('diff') or []
-        for d in diff:
-            if str(d.get('f12')) == '000001':
-                up, down, flat = d.get('f104'), d.get('f105'), d.get('f106')
-                if not up and not down:
-                    return None
-                return {'up': int(up or 0), 'down': int(down or 0), 'flat': int(flat or 0),
-                        'source': 'eastmoney_index'}
+        d = (json.loads(raw) or {}).get('data') or {}
+        fenbu = d.get('fenbu') or []
+        buckets = {}
+        for item in fenbu:
+            for k, v in item.items():
+                try:
+                    buckets[int(k)] = int(v)
+                except Exception:
+                    continue
+        if not buckets:
+            return None
+        up_ = sum(v for k, v in buckets.items() if k > 0)
+        down_ = sum(v for k, v in buckets.items() if k < 0)
+        flat_ = buckets.get(0, 0)
+        total = up_ + down_ + flat_
+        return {'up': up_, 'down': down_, 'flat': flat_, 'total': total,
+                'up_ratio': round(up_ / total * 100, 1) if total else None,
+                'buckets': buckets, 'limit_up': buckets.get(11), 'limit_down': buckets.get(-11),
+                'qdate': d.get('qdate'), 'by_market': None,
+                'source': 'eastmoney_zd_fenbu',
+                'note': '东财涨跌分布接口（两市合计；沪/深分市场家数需指数家数字段，本机 push2 503 未取到）'}
     except Exception:
         return None
-    return None
+
+
+def index_amount(date_str=None):
+    """沪深两市成交额（元）。腾讯指数快照 sh000001/sz399001 的成交额字段（东财指数成交额在 push2 上，本机 503）。
+
+    返回 {'sh','sz','total','source'} 或 None。
+    """
+    out = {}
+    try:
+        raw = _http_get('https://qt.gtimg.cn/q=sh000001,sz399001', retries=2, timeout=10)
+        txt = raw.decode('gbk', 'ignore') if isinstance(raw, bytes) else str(raw)
+        for seg in txt.split(';'):
+            if '=' not in seg:
+                continue
+            head, body = seg.split('=', 1)
+            f = body.strip().strip('"').split('~')
+            if len(f) < 38:
+                continue
+            try:
+                amt = float(f[37]) * 1e4   # 字段37：成交额，单位万元
+            except Exception:
+                continue
+            key = 'sh' if 'sh000001' in head else ('sz' if 'sz399001' in head else None)
+            if key and amt > 0:
+                out[key] = amt
+    except Exception:
+        return None
+    if 'sh' not in out or 'sz' not in out:
+        return None
+    return {'sh': out['sh'], 'sz': out['sz'], 'total': out['sh'] + out['sz'],
+            'source': '腾讯指数快照（qt.gtimg.cn，字段37成交额）'}
 
 
 def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):

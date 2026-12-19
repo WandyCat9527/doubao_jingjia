@@ -417,6 +417,7 @@ def build_facts(date_str, prep, coll, samples):
     return {
         'date': date_str,
         'captured_at': coll.get('captured_at'),
+        '取数时刻': coll.get('timeline') or {},
         '指数开盘': coll.get('indices'),
         '三档采样': stages,
         '情绪家数': {
@@ -465,7 +466,6 @@ def build_report(date_str, prep, coll, samples, verdict=None):
                                           'fallback_pct': _oc.get('fallback_pct'),
                                           'large_fallback': _oc.get('large_fallback'),
                                           'note': _oc.get('note')},
-           '取数时刻': coll.get('timeline') or {},
            '指数开盘': {k: v.get('open_pct') for k, v in (coll.get('indices') or {}).items()},
            '竞价涨停': coll.get('auction_limit_up_total'), '涨停': coll.get('limit_up_total'),
            '炸板': coll.get('limit_break_total'), '跌停': coll.get('limit_down_total'),

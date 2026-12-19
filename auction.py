@@ -63,6 +63,10 @@ def shares_src(src):
     return '手' if src in ('同花顺', '腾讯(兜底)', '腾讯') else '股'
 
 
+# 竞价涨停的首封时间阈值（HHMMSS 整数）。东财对集合竞价封死的票统一记 092500，
+# 09:25:01~09:29:59 之间基本不会出现第二档值，所以这个阈值等价于"fbt 是否落在竞价档"。
+SEAL_CUTOFF = 92515
+
 STAGE_TIME = {'0920': '09:20:00', '0924': '09:24:00', '092430': '09:24:30'}
 STAGE_DEADLINE = {'0920': '09:20:30', '0924': '09:24:30', '092430': '09:25:00'}
 STAGE_BUDGET = 6.0        # 每档取数预算（秒），5 分钟窗口内三档共用
@@ -454,8 +458,8 @@ def do_collect(date_str):
 
     # 三大池：已在函数开头并发取回（见 _grab_pools），这里不再重复请求
     timeline['总耗时_ms'] = round((time.perf_counter() - t0) * 1000)
-    # 竞价涨停：首次封板<=09:25:15（fbt 是 HHMMSS 整数）
-    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92515]
+    # 竞价涨停：首次封板<=09:25:15（fbt 是 HHMMSS 整数，东财竞价封死统一记 092500）
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= SEAL_CUTOFF]
     auction_ld = [x for x in ld if x.get('code')]  # 跌停池，结合开盘价判一字在报告里做
     coll = {
         'date': date_str,
@@ -848,7 +852,7 @@ def do_backfill(date_str):
     lu, lu_total, e1 = ds.em_limit_up(ymd)
     lb, lb_total, e2 = ds.em_limit_break(ymd)
     ld, ld_total, e3 = ds.em_limit_down(ymd)
-    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92515]
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= SEAL_CUTOFF]
     coll = {
         'date': date_str,
         'captured_at': '%s 收盘后回填' % date_str,

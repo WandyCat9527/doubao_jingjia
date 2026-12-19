@@ -72,6 +72,34 @@ def is_index(code):
 
 # ============ HTTP 基础 ============
 
+_SINA_DEAD_UNTIL = 0.0
+_SINA_DEAD_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               'data', 'cache', 'sina_dead.json')
+
+
+def _sina_alive():
+    """新浪 hq 是否可用：进程内标记 + 磁盘标记（跨进程，避免每档采样都空等 18 秒）。"""
+    if time.time() < _SINA_DEAD_UNTIL:
+        return False
+    try:
+        d = json.load(open(_SINA_DEAD_FILE, encoding='utf-8'))
+        if time.time() - float(d.get('ts') or 0) < float(d.get('ttl') or 900):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _mark_sina_dead(sec=900):
+    global _SINA_DEAD_UNTIL
+    _SINA_DEAD_UNTIL = time.time() + sec
+    try:
+        os.makedirs(os.path.dirname(_SINA_DEAD_FILE), exist_ok=True)
+        json.dump({'ts': time.time(), 'ttl': sec}, open(_SINA_DEAD_FILE, 'w'))
+    except Exception:
+        pass
+
+
 def _http_get(url, headers=None, encoding='utf-8', retries=3, timeout=15):
     hdr = {'User-Agent': UA}
     if headers:
@@ -109,6 +137,10 @@ def sina_quotes(codes, timeout=None, retries=None):
         codes = [codes]
     mcodes = [to_market_code(c) for c in codes]
     mcodes = [c for c in mcodes if c]
+    # 熔断：本机新浪 hq 接口被 403 拦截（每次空等 5 秒），进程内一次失败后直接走腾讯兜底
+    if not _sina_alive():
+        _fb = _fallback()
+        return _fb.tencent_quotes_as_sina(mcodes) if _fb else {}
     kw = {}
     if timeout is not None:
         kw['timeout'] = timeout
@@ -147,7 +179,30 @@ def sina_quotes(codes, timeout=None, retries=None):
                 }
             except (ValueError, IndexError):
                 continue
+    # 兜底：新浪 hq.sinajs.cn 在本机网络被 403 拦截时，改用腾讯详细行情映射（字段口径一致）
+    if not result or '_error' in result:
+        _fb = _fallback()
+        if _fb:
+            fb = _fb.tencent_quotes_as_sina(mcodes)
+            if fb:
+                result.pop('_error', None)
+                result.update(fb)
+                _mark_sina_dead()
     return result
+
+
+def _fallback():
+    """延迟导入兜底数据源（避免循环导入）。"""
+    try:
+        from common import sina_fallback as fb
+        return fb
+    except ImportError:
+        try:
+            import sina_fallback as fb
+            return fb
+        except ImportError:
+            return None
+
 
 # ============ 2. 腾讯批量行情 ============
 
@@ -305,6 +360,32 @@ def _hs_a_page(p, pagesize):
     raise last
 
 
+def em_index_breadth():
+    """东财指数「涨跌平家数」字段（上证指数 secid=1.000001，f104 涨家数/f105 跌家数/f106 平家数）。
+
+    对照表（2026-12-19）：市场宽度主源＝东财指数家数字段，**无回退、不自算兜底**；
+    取不到或为 0 一律写未核实。返回 dict 或 None。
+    """
+    url = ('https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&invt=2&secids=1.000001,0.399001'
+           '&fields=f12,f14,f104,f105,f106')
+    try:
+        raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'}, retries=1, timeout=8)
+        if isinstance(raw, dict):
+            return None
+        data = json.loads(raw)
+        diff = ((data or {}).get('data') or {}).get('diff') or []
+        for d in diff:
+            if str(d.get('f12')) == '000001':
+                up, down, flat = d.get('f104'), d.get('f105'), d.get('f106')
+                if not up and not down:
+                    return None
+                return {'up': int(up or 0), 'down': int(down or 0), 'flat': int(flat or 0),
+                        'source': 'eastmoney_index'}
+    except Exception:
+        return None
+    return None
+
+
 def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):
     """全市场 A 股实时快照（新浪行情中心 hs_a 分页接口，并发抓页；56 页 / 5581 只）。
     返回 [{symbol, code, name, open, prev_close, price, open_pct, change_pct}]。
@@ -346,6 +427,112 @@ def all_market_snapshot(pagesize=100, max_pages=80, max_workers=16):
             })
     if not out and errors:
         return {'_error': errors[0]}
+    return out
+
+
+# ============ 3.6 东财数据中心：全市场行业 + 个股概念（2026-12-19 新增） ============
+# push2 的行情接口在本机被 503 挡死，但 datacenter-web 是通的：
+#   RPT_F10_BASIC_ORGINFO   一行给 EM2016（东财三级行业）+ INDUSTRYCSRC1（证监会行业）
+#   RPT_F10_CORETHEME_BOARDTYPE  给个股所属概念板块
+# 全市场行业只需 5 个请求（pageSize=5000），比逐只反查快且覆盖 100%。
+
+DC_BASE = 'https://datacenter-web.eastmoney.com/api/data/v1/get'
+_EM_IND_CACHE = {}
+EM_IND_TTL = 86400
+
+
+def _dc_get(report, columns, page_size=5000, filter_expr=None, pages=6, timeout=30):
+    rows = []
+    for page in range(1, pages + 1):
+        url = ('%s?reportName=%s&columns=%s&pageSize=%d&pageNumber=%d'
+               % (DC_BASE, report, columns, page_size, page))
+        if filter_expr:
+            url += '&filter=' + urllib.parse.quote(filter_expr)
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://data.eastmoney.com/'},
+                            retries=2, timeout=timeout)
+            if isinstance(raw, dict):
+                break
+            d = json.loads(raw)
+            res = (d or {}).get('result') or {}
+            data = res.get('data') or []
+            rows.extend(data)
+            if not data or page >= (res.get('pages') or 1):
+                break
+        except Exception:
+            break
+    return rows
+
+
+def em_industry_map(force=False):
+    """全市场 {code6: {'industry': 东财一级, 'industry_path': 东财三级, 'csrc': 证监会行业}}。
+
+    数据源 datacenter-web RPT_F10_BASIC_ORGINFO（5 页覆盖全市场），日缓存。
+    与 push2 的 f100/f103 字段口径不同：这里给的是**行业分类**，不含概念。
+    """
+    now = time.time()
+    if not force and _EM_IND_CACHE.get('ts') and now - _EM_IND_CACHE['ts'] < EM_IND_TTL:
+        return _EM_IND_CACHE['map']
+    cache_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'data', 'cache', 'em_industry_map_%s.json' % time.strftime('%Y%m%d'))
+    if not force and os.path.exists(cache_path):
+        try:
+            d = json.load(open(cache_path, encoding='utf-8'))
+            if now - d.get('ts', 0) < EM_IND_TTL and d.get('map'):
+                _EM_IND_CACHE.update({'ts': d['ts'], 'map': d['map']})
+                return d['map']
+        except Exception:
+            pass
+    rows = _dc_get('RPT_F10_BASIC_ORGINFO',
+                   'SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,EM2016,INDUSTRYCSRC1')
+    out = {}
+    for r in rows:
+        code = str(r.get('SECURITY_CODE') or '')
+        if len(code) != 6:
+            continue
+        em = (r.get('EM2016') or '').strip()
+        csrc = (r.get('INDUSTRYCSRC1') or '').strip()
+        first = em.split('-')[0] if em else (csrc.split('-')[0] if csrc else '')
+        if not first and not em and not csrc:
+            continue
+        out[code] = {'industry': first, 'industry_path': em, 'csrc': csrc,
+                     'name': (r.get('SECURITY_NAME_ABBR') or '').strip()}
+    if out:
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            json.dump({'ts': now, 'map': out}, open(cache_path, 'w', encoding='utf-8'),
+                      ensure_ascii=False)
+        except Exception:
+            pass
+        _EM_IND_CACHE.update({'ts': now, 'map': out})
+    return out
+
+
+def em_stock_concepts(codes, batch=40):
+    """批量取个股概念板块：{code6: ['华为概念', '半导体概念', ...]}。
+
+    数据源 datacenter-web RPT_F10_CORETHEME_BOARDTYPE（含 BOARD_TYPE=行业 的行会剔除）。
+    """
+    codes = [re.sub(r'\D', '', str(c)) for c in codes]
+    codes = [c for c in codes if len(c) == 6]
+    if not codes:
+        return {}
+    out = {}
+    for i in range(0, len(codes), batch):
+        chunk = codes[i:i + batch]
+        flt = '(SECURITY_CODE in (%s))' % ','.join('"%s"' % c for c in chunk)
+        rows = _dc_get('RPT_F10_CORETHEME_BOARDTYPE',
+                       'SECURITY_CODE,BOARD_NAME,BOARD_TYPE', page_size=1000,
+                       filter_expr=flt, pages=3)
+        for r in rows:
+            if (r.get('BOARD_TYPE') or '') == '行业':
+                continue
+            code = str(r.get('SECURITY_CODE') or '')
+            name = (r.get('BOARD_NAME') or '').strip()
+            if len(code) == 6 and name:
+                out.setdefault(code, [])
+                if name not in out[code]:
+                    out[code].append(name)
     return out
 
 
@@ -416,7 +603,7 @@ def em_limit_down(date_str):
     # 改用涨跌幅排序 zdp:asc 才能取到条目。
     return _em_pool('getTopicDTPool', date_str, sort='zdp:asc')
 
-def em_boards(kind='concept', max_pages=8):
+def em_boards(kind='concept', max_pages=8, allow_fallback=True):
     """东财板块列表（kind='concept' 概念板块 m:90+t:3；'industry' 行业板块 m:90+t:2）。
 
     返回 [{'code','name','pct','up','down','leader','leader_pct'}…]，按涨幅降序。
@@ -443,11 +630,91 @@ def em_boards(kind='concept', max_pages=8):
                         'pct': d.get('f3'), 'up': d.get('f104'), 'down': d.get('f105'),
                         'leader': (d.get('f128') or '').strip(),
                         'leader_pct': d.get('f136'),
-                        'amount': d.get('f6'), 'mcap': d.get('f20')})
+                        'amount': d.get('f6'), 'mcap': d.get('f20'),
+                        'source': 'eastmoney'})
         total = ((data or {}).get('data') or {}).get('total') or 0
         if len(out) >= total:
             break
         pn += 1
+    if not out and allow_fallback:
+        # 兜底：本机 push2.eastmoney.com 被网关拦（503），改用新浪概念/行业板块榜
+        # 注：竞价板块扫描按 2026-12-19 对照表"无回退"，调用方传 allow_fallback=False
+        _fb = _fallback()
+        if _fb:
+            out = _fb.board_list(kind)
+            for r in out:
+                r['source'] = 'sina'      # 兜底来源必须标出来，不许冒充东财
+    return out
+
+
+EM_PUSH2_NODES = ('push2.eastmoney.com', '1.push2.eastmoney.com', '7.push2.eastmoney.com',
+                  '82.push2.eastmoney.com', '90.push2.eastmoney.com', 'push2delay.eastmoney.com')
+
+# 东财板块资金流字段（push2 clist，与板块列表同一个接口，只是多要资金字段）
+FF_FIELDS = {
+    'code': 'f12', 'name': 'f14', 'pct': 'f3', 'amount': 'f6',
+    'up': 'f104', 'down': 'f105', 'leader': 'f128', 'leader_pct': 'f136',
+    # 今日：主力净额/占比、超大单/大单/中单/小单 四档（各含净额与净占比）
+    'main_net': 'f62', 'main_pct': 'f184',
+    'xl_net': 'f66', 'xl_pct': 'f69', 'lg_net': 'f72', 'lg_pct': 'f75',
+    'md_net': 'f78', 'md_pct': 'f81', 'sm_net': 'f84', 'sm_pct': 'f87',
+    # 5 日
+    'main_net5': 'f164', 'main_pct5': 'f165',
+    'xl_net5': 'f166', 'lg_net5': 'f168', 'md_net5': 'f170', 'sm_net5': 'f172',
+    # 10 日
+    'main_net10': 'f174', 'main_pct10': 'f175',
+    'xl_net10': 'f176', 'lg_net10': 'f178', 'md_net10': 'f180', 'sm_net10': 'f182',
+}
+
+
+def em_board_fund_flow(kind='concept', max_pages=6, verbose=False):
+    """东财**板块列表接口**取板块资金流（行业板块 m:90+t:2 / 概念板块 m:90+t:3）。
+
+    每块给：今日/5日/10日 主力净额与净占比、超大单/大单/中单/小单四档、涨跌幅、成交额、
+    涨跌家数、领涨股。纯标准库、不装外部包。
+
+    口径：主力＝东财自己的定义（超大单＋大单净额），不是交易所官方数据，各家口径不完全一致；
+    只用来互证板块真假，不改买点与仓位。收盘后取；节点断连就换节点重试；全失败返回 []。
+    """
+    fs = 'm:90+t:3' if kind == 'concept' else 'm:90+t:2'
+    fields = ','.join(FF_FIELDS.values())
+    out, pn, err = [], 1, None
+    node_i = 0
+    while pn <= max_pages:
+        got = None
+        for attempt in range(len(EM_PUSH2_NODES)):
+            host = EM_PUSH2_NODES[(node_i + attempt) % len(EM_PUSH2_NODES)]
+            url = ('https://%s/api/qt/clist/get?pn=%d&pz=100&po=1&np=1&fltt=2&invt=2'
+                   '&fid=f3&fs=%s&fields=%s' % (host, pn, fs, fields))
+            try:
+                raw = _http_get(url, headers={'Referer': 'https://quote.eastmoney.com/'},
+                                retries=1, timeout=10)
+                if isinstance(raw, dict):
+                    err = raw.get('_error')
+                    continue
+                data = json.loads(raw)
+                diff = ((data or {}).get('data') or {}).get('diff') or []
+                if diff:
+                    got = (diff, ((data or {}).get('data') or {}).get('total') or 0)
+                    node_i = (node_i + attempt) % len(EM_PUSH2_NODES)   # 记住可用节点
+                    break
+            except Exception as e:
+                err = str(e)
+        if not got:
+            break
+        diff, total = got
+        for d in diff:
+            row = {}
+            for k, f in FF_FIELDS.items():
+                v = d.get(f)
+                row[k] = (v.strip() if isinstance(v, str) else v)
+            row['kind'] = kind
+            out.append(row)
+        if len(out) >= total:
+            break
+        pn += 1
+    if verbose and not out:
+        print('[板块资金流] 东财板块列表不可达：%s' % err)
     return out
 
 
@@ -467,10 +734,14 @@ def em_stock_boards(code):
         data = json.loads(raw)
         diff = ((data or {}).get('data') or {}).get('diff') or {}
         vals = diff.values() if isinstance(diff, dict) else diff
-        return [{'code': str(d.get('f12') or ''), 'name': (d.get('f14') or '').strip(),
-                 'pct': d.get('f3')} for d in vals]
+        res = [{'code': str(d.get('f12') or ''), 'name': (d.get('f14') or '').strip(),
+                'pct': d.get('f3')} for d in vals]
+        if res:
+            return res
     except Exception:
-        return []
+        pass
+    _fb = _fallback()
+    return _fb.stock_boards(code) if _fb else []
 
 
 def em_board_members(bk_code, pagesize=300):
@@ -525,6 +796,22 @@ def em_industries(codes):
                          'concepts': (d.get('f103') or '').strip()}
     except Exception:
         out = {}
+    # 兜底1：push2 被拦时用东财数据中心（行业全覆盖）
+    if not out:
+        try:
+            em = em_industry_map()
+            for c in codes:
+                k = re.sub(r'\D', '', str(c))
+                if k in em:
+                    out[k] = {'industry': em[k].get('industry') or '',
+                              'concepts': em[k].get('csrc') or em[k].get('industry_path') or ''}
+        except Exception:
+            out = {}
+    # 兜底2：仍取不到时用新浪概念成分股反查补概念标签（industry 留空）
+    if not out:
+        _fb = _fallback()
+        if _fb:
+            out = dict(_fb.industries(codes) or {})
     # 接口抖动时用本地缓存兜底（行业基本不变），取到的结果同时回写缓存
     merged = dict(cache)
     merged.update({k: v for k, v in out.items() if v.get('industry')})

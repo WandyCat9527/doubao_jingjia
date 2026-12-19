@@ -11,6 +11,8 @@
 #   bash run.sh collect [YYYY-MM-DD]  # 09:25:03 抓终态
 #   bash run.sh report  [YYYY-MM-DD]  # 生成竞价结论报告
 #   bash run.sh noon    YYYY-MM-DD [--replay]  # 中午复盘（11:31 推送）：--replay 用30分钟K还原11:30快照
+#   bash run.sh judge   request|check|render <task> <date>  # 判定阶段：看请求单/校验覆盖/按判定重出报告
+#   bash run.sh newhigh [YYYY-MM-DD] [--init]  # 百日新高池：破100日新高进池、回撤>10%踢出
 set -e
 cd "$(dirname "$0")"
 ACTION=$1
@@ -47,11 +49,22 @@ case "$ACTION" in
   noon)
     python3 noon_review.py --date "${2:-$(date +%F)}" ${3:-}
     ;;
+  newhigh)
+    shift 1
+    python3 new_high_pool.py "$@"
+    ;;
+  judge)
+    python3 judge.py "$2" "$3" "$4"
+    ;;
+  flow)
+    shift 1
+    python3 board_fund_flow.py "$@"
+    ;;
   archive)
     python3 archive_old.py $2
     ;;
   *)
-    echo "用法: bash run.sh {review|review2|review-report|overnight|warm|watch|sample|collect|report|noon} [参数] [YYYY-MM-DD]"
+    echo "用法: bash run.sh {review|review2|review-report|overnight|warm|watch|sample|collect|report|noon|newhigh|judge|flow|archive} [参数] [YYYY-MM-DD]"
     exit 1
     ;;
 esac

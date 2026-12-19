@@ -13,6 +13,7 @@
 输入 review_engine.py 生成的 review_analysis_<date>.json。
 """
 import os
+import re
 import sys
 import json
 import argparse
@@ -20,6 +21,8 @@ import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
+from common import signals
+from common import model_gate
 from common import ths_cross as cx
 from review_engine import load_config, next_trade_day, prev_trade_day, CONCEPT_MERGE
 
@@ -136,11 +139,30 @@ def _name_of(analyses, code):
     return code
 
 
+def load_new_high_pool(date_str):
+    """读当日百日新高池判据包（new_high_pool.py 产出）；没有就返回 None。"""
+    fp = os.path.join(HERE, 'data', 'prep', 'new_high_pool_%s.json' % date_str)
+    if not os.path.exists(fp):
+        return None
+    try:
+        d = json.load(open(fp, encoding='utf-8'))
+        d['_path'] = fp
+        return d
+    except Exception:
+        return None
+
+
+def load_new_high_pool_facts(date_str):
+    """报告阶段只需要池子这一段事实，避免整个判据包重算。"""
+    return {'百日新高池': (load_new_high_pool(date_str) or {})}
+
+
 def build_facts(date_str, ana):
     """收盘判据包：把十四章要用的证据压缩成结构化事实，定性/结论/选组交模型。"""
     emo = ana.get('emotion') or {}
     tot = ana.get('totals') or {}
     extra = ana.get('extra') or {}
+    facts = ana.get('_facts') or load_new_high_pool_facts(date_str)
     br = ana.get('breadth') or {}
     bamt = extra.get('board_amount') or {}
     groups = []
@@ -180,6 +202,7 @@ def build_facts(date_str, ana):
         '核心名称': (extra.get('core_name_map') or {}),
         '龙虎榜': (extra.get('lhb') or {}),
         '趋势新高': (extra.get('new_high') or []),
+        '百日新高池': (load_new_high_pool(date_str) or {}),
         '监管异常': (extra.get('anomaly') or []),
         '午间验证': (extra.get('noon') or {}),
         '昨日备选验证': (extra.get('yday') or {}),
@@ -192,16 +215,41 @@ def build_facts(date_str, ana):
     }
 
 
-def build_report(date_str, ana, mv=None):
+GATE = None
+
+
+def _finish(L):
+    """把占位符换成模型判定，返回报告全文（无判定则标"待模型判定"）。"""
+    text = '\n'.join(L)
+    if GATE is not None:
+        text = GATE.fill(text)
+    return text
+
+
+def pool_index(date_str):
+    """{code: 池内股} 与 池子概况，供一章/三章/八章/十四章互证。"""
+    d = load_new_high_pool(date_str) or {}
+    idx = {str(x.get('code')): x for x in (d.get('stocks') or [])}
+    return d, idx
+
+
+def build_report(date_str, ana, mv=None, verdict_path=None):
+    global GATE
+    GATE = model_gate.Gate('review', date_str)
+    GATE.load(verdict_path) if verdict_path else GATE.load()
     d = ana['date']
     emo = ana['emotion']
     tot = ana['totals']
     analyses = ana['analyses']
     extra = ana.get('extra') or {}
     br = ana.get('breadth') or {}
+    facts = load_new_high_pool_facts(date_str)
     for_date = next_trade_day(date_str)
     dt = datetime.datetime.strptime(date_str, '%Y-%m-%d')
     title_day = '%d月%d日' % (dt.month, dt.day)
+    _ev = {'date': date_str, '情绪阶段': emo['phase'], '空间板': emo['空间板'],
+           '涨停': tot['涨停'], '炸板': tot['炸板'], '跌停': tot['跌停'],
+           '封板率': emo['封板率']}
     L = []
     L.append('# %s收盘复盘' % title_day)
     L.append('')
@@ -223,6 +271,7 @@ def build_report(date_str, ana, mv=None):
         verdict = '轻仓试，仓位30%'
     else:
         verdict = '放弃，仓位0'
+    _ev['结论仓位'] = verdict
     idx = index_overview(date_str)
     L.append('超哥，%s收盘复盘：**%s**。%s' % (title_day, verdict, idx))
     L.append('')
@@ -245,13 +294,64 @@ def build_report(date_str, ana, mv=None):
     fb = extra.get('first_board') or {}
     if fb.get('ratio') is not None:
         L.append('首板占比%.1f%%（首板%d只 / 涨停%d只）。' % (fb['ratio'], fb['first'], fb['total']))
-    L.append('口径：宽度用新浪全市场快照分页自算，不用东财指数涨跌平字段（该字段收盘后不填充）。')
+    L.append('口径（数据源用途对照表 2026-12-19）：宽度主源＝东财指数涨跌平家数字段，无回退、不自算兜底，'
+             '取不到或为0写未核实；本机 push2 全部节点 503 时即写未核实，不拿新浪快照自算顶替。')
+    L.append('')
+
+    _nhp, _pidx = pool_index(date_str)
+    if _nhp.get('stocks'):
+        _added = len(_nhp.get('added_today') or [])
+        _kick = len(_nhp.get('kicked_today') or [])
+        _tight = sum(1 for x in (_nhp.get('stocks') or []) if (x.get('drawdown_pct') or 99) <= 3)
+        L.append('- 百日新高池（趋势情绪指标）：池内 **%d** 只，今日新增 **%d**、踢出 **%d**；'
+                 '贴近新高（回撤≤3%%）%d 只。' % (_nhp.get('total') or 0, _added, _kick, _tight))
+        L.append('- 互证：%s' % ('新增>踢出说明趋势资金仍在扩张，与涨停家数%s；'
+                              '新增>0 但涨停家数收缩＝趋势资金与短线资金背离，说明钱在换方向而不是离场。'
+                              % ('同向' if _added else '收缩')
+                              if _added else '今日无新增，趋势端停滞；与涨停/跌停结构对照看是整体退潮还是短线退潮。'))
+        L.append('')
+
+    # 三池互校（同花顺只做互校，不改东财主口径）
+    _ths = ana.get('ths') or {}
+    if _ths.get('ok'):
+        _cmp = []
+        for _lbl, _e, _t in (('涨停', tot.get('涨停'), _ths.get('up_cnt')),
+                             ('炸板', tot.get('炸板'), _ths.get('br_cnt')),
+                             ('跌停', tot.get('跌停'), _ths.get('dn_cnt'))):
+            if _e is None or _t is None:
+                _cmp.append('%s 未核实' % _lbl)
+            else:
+                _cmp.append('%s 东财%s/同花顺%s%s' % (_lbl, _e, _t, '（一致）' if int(_e) == int(_t) else '（**不一致**）'))
+        L.append('- 三池互校（同花顺 vs 东财，口径冲突不改主口径）：%s。' % '；'.join(_cmp))
+        if _ths.get('conflicts'):
+            L.append('- 互校冲突：%s。' % '；'.join(_ths['conflicts']))
+        if _ths.get('notes'):
+            L.append('- 互校说明：%s。' % '；'.join(_ths['notes']))
+        L.append('')
+
+    L.append(GATE.ask('ch1_宽度量能解读', '第一章 市场宽度与量能',
+        '这段宽度与量能说明什么：增量还是缩量、分化还是普涨、与涨停/跌停结构是否背离',
+        evidence=dict(_ev, 宽度=(br if br.get('ok') else '未核实'), 成交额=extra.get('amount'),
+                      首板占比=(extra.get('first_board') or {}).get('ratio')),
+        hint='只解读结构与背离，不给买卖建议；数据未核实就直说口径受限'))
     L.append('')
 
     # ===== 二、高标池与量价 =====
     L.append('## 二、高标池与量价（03）')
     L.append('')
     hp = extra.get('high_pool') or []
+    # 天量质量与昨日一字：从各主线观察单的 prior_state 里取（review_engine 已算好，缺失不编造）
+    tq_map = {}
+    try:
+        _prep_fp = os.path.join(os.path.dirname(ANALYSIS_DIR), 'prep',
+                                'next_auction_prep_%s.json' % for_date)
+        _prep = json.load(open(_prep_fp, encoding='utf-8'))
+        for _g in (_prep.get('groups') or []):
+            for _s in (_g.get('stocks') or []):
+                if _s.get('name'):
+                    tq_map[_s['name']] = _s.get('prior_state') or {}
+    except Exception:
+        tq_map = {}
     if hp:
         for r in hp:
             if r['lbc'] < 2:
@@ -263,6 +363,14 @@ def build_report(date_str, ana, mv=None):
                 bits.append('封单%s' % cx.fmt_money(r['seal']))
             if r.get('turnover'):
                 bits.append('换手%.1f%%' % r['turnover'])
+            _ps = tq_map.get(r['name']) or {}
+            if _ps.get('天量'):
+                bits.append('%s（量比5日%s%s）' % (
+                    _ps.get('天量评级') or '天量·质量未核实', _ps.get('量比5日') or '未核实',
+                    '，倍天量' if _ps.get('倍天量') else ''))
+            if _ps.get('昨日一字'):
+                _dl, _dlnote = signals.diliang_flag(_ps.get('量比5日'), prior_one_word=True)
+                bits.append('昨日一字' + ('（%s）' % _dlnote if _dl else ''))
             L.append('- %d板：%s。' % (r['lbc'], '，'.join(bits)))
         first_b = [r for r in hp if r['lbc'] == 1][:2]
         if first_b:
@@ -270,6 +378,9 @@ def build_report(date_str, ana, mv=None):
                 '%s（%s）' % (b(r['name']), cx.fmt_money(r.get('seal'))) for r in first_b))
     else:
         L.append('- 高标池**未核实**（涨停池未取到）。')
+    if hp and tq_map:
+        L.append('- 天量评级口径：换手≥20%为优质天量，8%~20%为一般天量，<8%为天量打折（死筹未出，多头利剑）；'
+                 '换手取不到标“未核实”，不按0计。')
     broken = extra.get('broken_high') or []
     if broken:
         L.append('- 断板高标：%s。' % '；'.join(
@@ -280,19 +391,78 @@ def build_report(date_str, ana, mv=None):
         emo['空间板'], '高度仍在扩张但需龙头封板质量确认' if emo['空间板'] and emo['空间板'] >= 3 else '高度偏低，情绪未确立'))
     L.append('')
 
+    L.append(GATE.ask('ch2_高标质量', '第二章 高标池与量价',
+        '高标梯队质量如何：空间高度、封板质量、天量质量（优质/打折/一字地量）分布、谁最可能接棒、谁已是风险',
+        evidence=dict(_ev, 高标=[{'name': r.get('name'), 'lbc': r.get('lbc'), '首封': r.get('fbt'),
+                                '炸板': r.get('open_times'), '换手': r.get('turnover')}
+                               for r in (extra.get('high_pool') or [])][:8],
+                      断板高标=[r.get('name') for r in (extra.get('broken_high') or [])][:6]),
+        hint='天量评级与一字地量已由脚本算好，你只判质量与风险，不重算数字'))
+
     # ===== 三、板块强弱及资金容量（热门前5） =====
     L.append('## 三、板块强弱及资金容量（04，热门前5）')
     L.append('')
     bamt = extra.get('board_amount') or {}
+    # 板块资金流（东财板块列表接口，board_fund_flow.py 收盘后落盘；取不到就是未核实）
+    _flow_idx, _flow_ok, _flow_note = {}, False, ''
+    try:
+        _ffp = os.path.join(os.path.dirname(ANALYSIS_DIR), 'prep', 'board_flow_%s.json' % date_str)
+        _fd = json.load(open(_ffp, encoding='utf-8'))
+        for _k in ('concept', 'industry'):
+            _blk = _fd.get(_k) or {}
+            if _blk.get('ok'):
+                _flow_ok = True
+            for _r in (_blk.get('rows') or []):
+                _flow_idx.setdefault(_r.get('name'), _r)
+        if not _flow_ok:
+            _flow_note = ((_fd.get('concept') or {}).get('note')
+                          or (_fd.get('industry') or {}).get('note') or '接口不可达')
+    except Exception:
+        _flow_note = '未运行 board_fund_flow.py'
     for i, a in enumerate(analyses[:5], 1):
         ow = a['one_word']
         ow_desc = ('一字助攻%d只（首%d/2板%d/3板%d）' % (
             ow['total'], ow['首板'], ow['2板'], ow['3板'])) if ow['total'] else '一字助攻0只'
         ld = a.get('leader') or {}
-        L.append('%d、%s：涨停%d只，%s；龙头%s（%s板），梯队第%d天；板块成交额%s。' % (
+        _codes = [str(x.get('code')) for x in (a.get('all_stocks') or [])]
+        _inpool = [_pidx[c] for c in _codes if c in _pidx]
+        _pool_txt = ('池内%d只（%s）' % (len(_inpool), '、'.join(
+            '%s回撤%.1f%%' % (x['name'], x.get('drawdown_pct') or 0) for x in _inpool[:4]))
+            if _inpool else '池内0只')
+        _amt = sum(float(x.get('amount') or 0) for x in (a.get('all_stocks') or []))
+        _amt_txt = ('组内涨停股成交额%s' % _yi(_amt)) if _amt else '组内成交额未核实'
+        L.append('%d、%s：涨停%d只，%s；龙头%s（%s板），梯队第%d天；%s；%s。' % (
             i, b(a['concept']), a['涨停家数'], ow_desc,
             b(ld.get('name')) if ld else b('未核实'), ld.get('lbc') or '未核实',
-            a['echelon_days'], _yi(bamt.get(a['concept']))))
+            a['echelon_days'], _pool_txt, _amt_txt))
+        # 资金流互证：优先用组名对应的东财概念/行业板块行，取不到写未核实
+        _names = list((a.get('em_concept_market') or {}).keys())[:3] or [a['concept']]
+        _row, _hit = None, ''
+        for _nm in _names:
+            if _nm in _flow_idx:
+                _row, _hit = _flow_idx[_nm], _nm
+                break
+        if _row:
+            L.append('   资金流互证（东财板块列表·%s）：主力净额%s亿、净占比%s%%；5日%s亿、10日%s亿；'
+                     '超大单%s亿/大单%s亿/中单%s亿/小单%s亿；板块涨跌%s/%s家、领涨%s。'
+                     % (b(_hit), _row.get('main_net_yi'), _row.get('main_pct'),
+                        _row.get('main_net5_yi'), _row.get('main_net10_yi'),
+                        _row.get('xl_net_yi'), _row.get('lg_net_yi'),
+                        _row.get('md_net_yi'), _row.get('sm_net_yi'),
+                        _row.get('up'), _row.get('down'), b(_row.get('leader') or '未核实')))
+        else:
+            L.append('   资金流互证：**未核实**（%s）。不编数据；板块真假只靠涨停梯队与一字助攻，'
+                     '资金流缺位不得当反证。' % (_flow_note or '该组无对应东财板块行'))
+        # 东财概念参考（口径统一说明用）：组名是人工合并名，这里给出它实际对应的东财概念
+        _ed = a.get('em_concept_dist') or {}
+        _em = a.get('em_concept_market') or {}
+        if _ed:
+            _line = '   东财概念参考：组内题材前3＝%s' % '、'.join(
+                '%s%d只' % (k, v) for k, v in list(_ed.items())[:3])
+            if _em:
+                _line += '；组名对应东财概念全市场涨停＝%s（一只股可多属，重叠不加总）' % '、'.join(
+                    '%s%d只' % (k, v) for k, v in list(_em.items())[:3])
+            L.append(_line)
         if isinstance(mv, dict):
             md = (mv.get('hot_top5') or {}).get(a['concept']) if isinstance(mv.get('hot_top5'), dict) else None
             if not md:
@@ -303,7 +473,9 @@ def build_report(date_str, ana, mv=None):
             if md:
                 L.append('   定性（%s）：%s' % (md.get('verdict') or '未判定', md.get('detail') or '未核实'))
     L.append('')
-    L.append('口径：概念一只股只归一个、重叠不相加；容量取东财概念板块成交额，取不到写未核实，不以涨停家数代替。')
+    L.append('口径：概念一只股只归一个、重叠不相加；成交额先给"组内涨停股成交额合计"（可得、可核），'
+             '板块全量成交额与主力净额取东财板块列表接口、取不到写未核实；主力＝东财定义（超大单＋大单），'
+             '非交易所官方数据，只互证板块真假，不改买点与仓位。')
     L.append('')
     secs = ana.get('sectors') or []
     if secs:
@@ -320,6 +492,19 @@ def build_report(date_str, ana, mv=None):
             L.append('走弱板块（炸板≥2且涨停≤1）：%s。' % '；'.join(
                 '%s（涨停%d、炸板%d）' % (b(x['industry']), x['up'], x['brk']) for x in wk[:5]))
         L.append('')
+
+    L.append(GATE.ask('ch3_板块强弱', '第三章 板块强弱及资金容量',
+        '热门前5谁在加强、谁在退、资金容量能否承接；哪条最可能成为主线、哪条只是主流',
+        evidence=dict(_ev, 前5=[{'概念': a['concept'], '涨停': a['涨停家数'], '梯队天': a['echelon_days'],
+                               '一字助攻': (a['one_word'] or {}).get('total'), '主线三条过': a['passed'],
+                               '池内只数': sum(1 for x in (a.get('all_stocks') or [])
+                                            if str(x.get('code')) in _pidx),
+                               '池内明细': [{'name': x['name'], 'drawdown': x.get('drawdown_pct')}
+                                       for x in (_pidx[c] for c in
+                                                 [str(y.get('code')) for y in (a.get('all_stocks') or [])]
+                                                 if c in _pidx)][:5]}
+                              for a in analyses[:5]]),
+        hint='主线要按七板/翻倍口径判，不要以涨停家数论英雄；主流只做短线'))
 
     # ===== 四、近7天概念复盘 =====
     L.append('## 四、近7天概念复盘（05家数序列＋06生命周期＋08龙头竞争）')
@@ -349,6 +534,12 @@ def build_report(date_str, ana, mv=None):
         L.append('')
     L.append('保留规则：近7天曾三条过两条以上或梯队连续3天以上的板块，不因单日分化移出。')
     L.append('')
+
+    L.append(GATE.ask('ch4_生命周期', '第四章 近7天概念复盘',
+        '逐板块给生命周期阶段（启动/发酵/高潮/退潮）与该阶段对应的操作纪律',
+        evidence=dict(_ev, 板块=[{'概念': a['concept'], '阶段(脚本)': lifecycle(a),
+                                '梯队天': a['echelon_days'], '家数序列': a.get('daily')} for a in analyses[:6]]),
+        hint='阶段判断可修正脚本四分法，但要说明依据（家数序列/一字/空间）'))
 
     # ===== 五、综合证据 =====
     L.append('## 五、综合证据（07）')
@@ -391,6 +582,11 @@ def build_report(date_str, ana, mv=None):
             phase, '情绪支持参与' if emo_pass else '退潮/分化期休息，不因指数单日修复认定复苏'))
         L.append('')
 
+    L.append(GATE.ask('ch5_证据判定', '第五章 综合证据',
+        '把支持与反证归纳成一句判断：当前情绪阶段是否成立，明日该加、该守还是该退',
+        evidence=dict(_ev, 宽度=(br if br.get('ok') else '未核实')),
+        hint='结论要能被下一章的四条结论直接引用；不得改变脚本算出的过/拦'))
+
     # ===== 六、龙虎榜及资金结构 =====
     L.append('## 六、龙虎榜及资金结构（09）')
     L.append('')
@@ -408,6 +604,12 @@ def build_report(date_str, ana, mv=None):
         else:
             L.append('机构专用口径**未核实**（当日无机构上榜或接口未返回）。')
     L.append('')
+
+    L.append(GATE.ask('ch6_龙虎榜解读', '第六章 龙虎榜及资金结构',
+        '榜单资金结构说明什么：机构与游资谁在买、集中在哪条线、是否与主线一致',
+        evidence=dict(_ev, 全席位条数=len(extra.get('lhb') or []), 机构条数=len(extra.get('lhb_org') or []),
+                      榜单=[{'name': r.get('name'), '净买': r.get('net')} for r in (extra.get('lhb') or [])][:5]),
+        hint='17:00 前取不到榜就写未核实，禁止用推测补；样本非全市场'))
 
     # ===== 七、产业逻辑与催化 =====
     L.append('## 七、产业逻辑与催化（10）')
@@ -462,21 +664,124 @@ def build_report(date_str, ana, mv=None):
     L.append('口径：资金与题材不自动认定核心；主营核验取东财 F10 经营范围与主营业务要点，取不到写未核实。')
     L.append('')
 
+    L.append(GATE.ask('ch7_催化纯度', '第七章 产业逻辑与催化',
+        '逐主线给逻辑纯度：催化是硬逻辑还是情绪变量，主营是否真兑现，澄清公告是否削弱',
+        evidence=dict(_ev, 催化条数=len(notes), 主营已核=list((mains or {}).keys())[:6]),
+        hint='没核到主营就写未核实，不得凭题材名推断受益'))
+
     # ===== 八、趋势核心与新高 =====
     L.append('## 八、趋势核心与新高（11）')
     L.append('')
-    nh = extra.get('new_high') or []
-    if nh:
-        newed = [r for r in nh if r.get('is_new')]
-        L.append('候选样本：涨停池成交额前%d只中，%d只在今日收盘创52周新高。' % (len(nh), len(newed)))
-        if newed:
-            L.append('- 创新高：%s。' % '；'.join(
-                '%s 收%.2f（52周高%.2f）' % (b(_name_of(analyses, r['code'])), r['close'], r['high52'])
-                for r in newed[:8]))
-        L.append('- 口径：候选样本，不写全市场家数；只作情绪参考，不进买点判断。')
+    nhp = facts.get('百日新高池') or {}
+    watch_codes, watch_names = set(), {}
+    for g in (facts.get('板块') or []):
+        for st in (g.get('梯队股') or []):
+            pass
+    for r in (extra.get('new_high') or []):
+        watch_codes.add(str(r.get('code')))
+    pool_stocks = nhp.get('stocks') or []
+    if pool_stocks:
+        ind_dist = nhp.get('industry_dist') or {}
+        L.append('池子口径：破前 100 日高点进池、回撤 >10%% 踢出（自定口径），共 **%d** 只，'
+                 '今日新增 **%d** 只，今日踢出 **%d** 只。'
+                 % (nhp.get('total') or len(pool_stocks),
+                    len(nhp.get('added_today') or []), len(nhp.get('kicked_today') or [])))
+        fs = nhp.get('filter_stats') or {}
+        if fs:
+            miss = {k: v for k, v in fs.items() if k != 'ok'}
+            L.append('- 筛取明细：候选 %d 只 → 命中 %d；未命中 %s（上市不足=K线不足105根，不硬算）。'
+                     % (sum(fs.values()), len(pool_stocks),
+                        '、'.join('%s %d' % (k, v) for k, v in sorted(miss.items(), key=lambda x: -x[1])) or '无'))
+        L.append('- 行业分布前 10：%s。' % '、'.join(
+            '%s%d只' % (k, v) for k, v in sorted(ind_dist.items(), key=lambda kv: -kv[1])[:10]))
+        try:
+            from new_high_pool import theme_dist as _td
+            _themes = _td(pool_stocks, top=12)
+        except Exception:
+            _themes = []
+        if _themes:
+            L.append('- 题材分布前 12（东财概念板块，已剔指数成分/交易机制类标签）：%s。'
+                     % '、'.join('%s%d只' % (k, v) for k, v in _themes))
+            _top = {k for k, _ in _themes[:8]}
+            # 涨停股本身不带 concepts 字段，实时向东财补概念，再与池内题材求交（失败就写未核实，不硬凑）
+            _zt_codes = []
+            for a0 in (ana.get('analyses') or [])[:7]:
+                for x0 in (a0.get('all_stocks') or []):
+                    c0 = re.sub(r'\D', '', str(x0.get('code') or ''))
+                    if len(c0) == 6:
+                        _zt_codes.append((c0, x0.get('name')))
+            _zt_con = {}
+            try:
+                from common import datasource as _ds
+                _cache_fp = os.path.join(os.path.dirname(ANALYSIS_DIR), 'cache', 'concepts_%s.json' % date_str)
+                if os.path.exists(_cache_fp):
+                    _zt_con = json.load(open(_cache_fp, encoding='utf-8'))
+                else:
+                    _zt_con = {c: v for c, v in _ds.em_stock_concepts(
+                        [c for c, _ in _zt_codes]).items()}
+                    os.makedirs(os.path.dirname(_cache_fp), exist_ok=True)
+                    json.dump(_zt_con, open(_cache_fp, 'w', encoding='utf-8'), ensure_ascii=False)
+            except Exception:
+                _zt_con = {}
+            _hit_t = []
+            for c0, n0 in _zt_codes:
+                cs = set(_zt_con.get(c0) or [])
+                hit = cs & _top
+                if hit:
+                    _hit_t.append('%s（%s）' % (n0, '/'.join(sorted(hit))))
+            if not _zt_con:
+                L.append('- 题材互证：涨停股概念未取到（东财概念接口失败），本项写未核实，不硬凑。')
+            if _hit_t:
+                L.append('- 题材互证：前 8 大池内题材与今日涨停股相交 %d 只——%s。'
+                         % (len(_hit_t), '；'.join(_hit_t[:8])))
+            else:
+                L.append('- 题材互证：前 8 大池内题材与今日涨停股**零相交**，趋势钱与短线题材钱不在同一批概念上。')
+        added = [s2 for s2 in pool_stocks if s2.get('entry_date') == nhp.get('updated_date')]
+        if added:
+            L.append('- 今日新增（%d 只）：%s。' % (len(added), '；'.join(
+                '%s %s（%s｜%s，收%.2f，回撤%.1f%%）' % (b(x['name']), x['code'], x.get('industry') or '未核实',
+                                                    (x.get('concepts') or '未核实').split(',')[0],
+                                                    x.get('close') or 0, x.get('drawdown_pct') or 0)
+                for x in added[:10])))
+        inter = [x for x in pool_stocks if x['code'] in watch_codes]
+        if inter:
+            L.append('- 与涨停池/观察单交集（%d 只）：%s。' % (len(inter), '、'.join(
+                '%s（回撤%.1f%%）' % (b(x['name']), x.get('drawdown_pct') or 0) for x in inter[:10])))
+        else:
+            L.append('- 与涨停池/观察单交集：**0 只**（新高股与今日涨停不是同一批资金，互证不成立）。')
+        tight = [x for x in pool_stocks if (x.get('drawdown_pct') or 99) <= 3]
+        L.append('- 贴近新高（回撤≤3%%）：%d 只；回撤 3%%~10%%：%d 只。'
+                 % (len(tight), sum(1 for x in pool_stocks if 3 < (x.get('drawdown_pct') or 99) <= 10)))
+        L.append('- 纪律：池子只作趋势核心观察，不进买点判断；退潮期新高股最容易成为最后一棒。')
     else:
-        L.append('**未核实**：日K 未取到，无法判断52周新高（不推断）。')
+        L.append('**百日新高池未建立**（%s 不存在）：先跑 `python3 new_high_pool.py --init --date %s`，'
+                 '不拿涨停池前15只的52周新高低替他算。' % (nhp.get('_path') or 'data/prep/new_high_pool_<date>.json', date_str))
     L.append('')
+
+    L.append(GATE.ask('ch8_新高互证', '第八章 趋势核心与新高',
+        '百日新高池与观察单/涨停池是否互证：新高集中在哪些行业、能否成为趋势核心或下一主线、'
+        '哪几只最可能变成最后一棒',
+        evidence=dict(_ev,
+                      池子家数=nhp.get('total'),
+                      今日新增=len(nhp.get('added_today') or []),
+                      今日踢出=len(nhp.get('kicked_today') or []),
+                      行业分布=nhp.get('industry_dist'),
+                      题材分布=nhp.get('theme_dist'),
+                      今日新增题材=[{'name': x['name'], 'concepts': x.get('concepts')}
+                                for x in pool_stocks
+                                if x.get('entry_date') == nhp.get('updated_date')][:12],
+                      池内贴近新高=[{'name': x['name'], 'industry': x.get('industry'),
+                                'concepts': (x.get('concepts') or '')[:60],
+                                'drawdown': x.get('drawdown_pct')}
+                              for x in sorted(pool_stocks, key=lambda y: y.get('drawdown_pct') or 99)][:10],
+                      今日新增名单=[{'name': x['name'], 'code': x['code'], 'industry': x.get('industry'),
+                                'drawdown': x.get('drawdown_pct')} for x in pool_stocks
+                               if x.get('entry_date') == nhp.get('updated_date')][:12],
+                      与涨停池交集=[{'name': x['name'], 'code': x['code'],
+                                'drawdown': x.get('drawdown_pct')}
+                              for x in pool_stocks if x['code'] in watch_codes][:10]),
+        hint='新高只观察不加仓；互证不一致要直说不成立；缺池子就说未建立，不臆测；'
+             '题材维度（概念板块）要单独判：涨停股的概念是否落在池内题材前列，这才是"主线钱"与"趋势钱"相遇的证据'))
 
     # ===== 九、异常波动及监管 =====
     L.append('## 九、异常波动及监管（12）')
@@ -514,6 +819,11 @@ def build_report(date_str, ana, mv=None):
     L.append('- 口径：公告以交易所与公司披露为准，异动期按日K连续3日累计涨幅自算（主板20%%/创业板科创板30%%）；数据冲突时以行情接口为准。')
     L.append('')
 
+    L.append(GATE.ask('ch9_监管结论', '第九章 异常波动及监管',
+        '是否有监管/异动风险会压制次日参与，具体到个股与日期',
+        evidence=dict(_ev, 监管公告=[x.get('title') for x in reg_hit][:5], 异动期条数=len(abn_lines)),
+        hint='窗口内没取到公告就写"未核实，不代表没有"；不下"有/无风险"的绝对结论'))
+
     # ===== 十、核心股票池 =====
     L.append('## 十、核心股票池（13）')
     L.append('')
@@ -540,9 +850,18 @@ def build_report(date_str, ana, mv=None):
             if bits:
                 assist.append('%s：%s' % (b(a['concept']), '，'.join(bits)))
         L.append('- 助攻扩散：%s。' % ('；'.join(assist) if assist else '未核实'))
-        newed = [r for r in (extra.get('new_high') or []) if r.get('is_new')]
-        L.append('- 趋势新高：%s（只观察）。' % (
-            '、'.join(b(_name_of(analyses, r['code'])) for r in newed[:6]) if newed else '未核实'))
+        _nhp = facts.get('百日新高池') or {}
+        _added = [x for x in (_nhp.get('stocks') or [])
+                  if x.get('entry_date') == _nhp.get('updated_date')]
+        if _added:
+            L.append('- 趋势新高（百日新高池今日新增）：%s（只观察，池子共%d只）。' % (
+                '、'.join('%s（%s，回撤%.1f%%）' % (b(x['name']), x.get('industry') or '未核实',
+                                                x.get('drawdown_pct') or 0) for x in _added[:6]),
+                _nhp.get('total') or len(_nhp.get('stocks') or [])))
+        elif _nhp.get('stocks'):
+            L.append('- 趋势新高：今日无新增破百日新高（池子共%d只）。' % len(_nhp.get('stocks')))
+        else:
+            L.append('- 趋势新高：**百日新高池未建立**，先跑 new_high_pool.py。')
         risk_pool = []
         for r in (extra.get('broken_high') or []):
             risk_pool.append('%s（断%d板）' % (b(r['name']), r['lbc']))
@@ -551,6 +870,11 @@ def build_report(date_str, ana, mv=None):
                 risk_pool.append('%s（炸板风险）' % b(x.get('name')))
         L.append('- 风险/负反馈池：%s。次日竞价先看是否止跌。' % ('、'.join(risk_pool) if risk_pool else '未核实'))
         L.append('')
+
+    L.append(GATE.ask('ch10_归池理由', '第十章 核心股票池',
+        '说明归池依据：为什么这几只是核心、这几只是助攻、这几只进风险池',
+        evidence=dict(_ev, 核心=[a['concept'] for a in analyses[:3]]),
+        hint='按角色归池，不按涨跌；风险池必须写负反馈事实'))
 
     # ===== 十一、午间判断验证 =====
     L.append('## 十一、午间判断验证')
@@ -609,6 +933,11 @@ def build_report(date_str, ana, mv=None):
             L.append('- 排序对错：按当日结果复盘，强势兑现的排序正确，未兑现的写明原因（板块联动/情绪压制/个股自身）。')
     L.append('')
 
+    L.append(GATE.ask('ch12_备选验证', '第十二章 昨日竞价备选验证',
+        '昨日备选排序对错归因：错在数据、错在判断，还是市场随机',
+        evidence=dict(_ev),
+        hint='只做归因，不改昨日结论'))
+
     # ===== 十三、四条结论 =====
     vcon = (mv or {}).get('conclusions') or []
     if len(vcon) >= 4:
@@ -643,6 +972,12 @@ def build_report(date_str, ana, mv=None):
         L.append('四、助攻（器）：各板块一字助攻合计%d只；%s。' % (ow_sum, verdict))
         L.append('')
 
+    L.append(GATE.ask('ch13_四条结论', '第十三章 四条结论',
+        '用四句话（情绪/主线/抢筹/助攻）收口，写清明日做不做、做多重、条件是什么',
+        evidence=dict(_ev, 完整主线=[a['concept'] for a in full], 准主线=[a['concept'] for a in quasi],
+                      一字助攻合计=ow_sum, 放行=(emo_pass, ml_pass)),
+        hint='过/拦与仓位由脚本算，你只写理由与条件；不得自行改仓位数字'))
+
     # ===== 十四、明日观察名单与情景预案 =====
     vw = (mv or {}).get('watchlist') or []
     L.append('## 十四、明日观察名单与情景预案（14）')
@@ -658,6 +993,14 @@ def build_report(date_str, ana, mv=None):
                 L.append('- 助攻：%s' % g['assist'])
             if g.get('risk'):
                 L.append('- 风险股：%s' % g['risk'])
+            _sec = g.get('sector') or ''
+            _hit = [x for x in (_nhp.get('stocks') or [])
+                    if _sec and (_sec in (x.get('concepts') or '') or _sec in (x.get('industry') or ''))]
+            if _hit:
+                L.append('- 百日新高池呼应：本组板块口径池内 %d 只（%s），互证见第八章。'
+                         % (len(_hit), '、'.join(x['name'] for x in _hit[:4])))
+            else:
+                L.append('- 百日新高池呼应：本组板块口径池内 0 只，新高资金未覆盖本方向。')
             L.append('')
         sc = (mv or {}).get('scenarios') or {}
         L.append('情景预案：')
@@ -667,8 +1010,7 @@ def build_report(date_str, ana, mv=None):
         L.append('- 情景只定应对框架，不预判结论、不改仓位规则。')
         L.append('')
     else:
-        L.append('## 十四、明日观察名单与情景预案（14）')
-        L.append('')
+        L.append('')  # 标题已在分支外统一写过，这里不再重复（2026-12-19 修）
         ranked = sorted(analyses, key=lambda a: (-a['passed'], -a['涨停家数'],
                                                  -(a.get('echelon_days') or 0)))
         shown = 0
@@ -699,6 +1041,14 @@ def build_report(date_str, ana, mv=None):
             rk = a.get('risk') or []
             if rk:
                 L.append('- 风险股：%s（炸板/接续风险）' % '、'.join(b(x.get('name')) for x in rk[:4]))
+            _codes14 = [str(x.get('code')) for x in (a.get('all_stocks') or [])]
+            _hit14 = [_pidx[c] for c in _codes14 if c in _pidx]
+            if _hit14:
+                L.append('- 百日新高池呼应：本组池内 %d 只（%s），互证见第八章。' % (
+                    len(_hit14), '、'.join('%s回撤%.1f%%' % (x['name'], x.get('drawdown_pct') or 0)
+                                          for x in _hit14[:4])))
+            else:
+                L.append('- 百日新高池呼应：本组池内 0 只。')
             L.append('')
         L.append('情景预案：')
         L.append('- 情景A共振修复：竞价指数同步高开、一字助攻≥3只、昨日断板高标不低开超过-3%，则按仓位上限执行。')
@@ -707,17 +1057,50 @@ def build_report(date_str, ana, mv=None):
         L.append('- 情景只定应对框架，不预判结论、不改仓位规则。')
         L.append('')
 
+    # 池外新方向：池子集中、但今日观察单没覆盖的方向（只记录，不因池子单独进名单）
+    try:
+        _watched = set()
+        for a in analyses[:7]:
+            for x in (a.get('all_stocks') or []):
+                _watched.add(str(x.get('code')))
+        _outside = [x for x in (_nhp.get('stocks') or [])
+                    if str(x.get('code')) not in _watched and (x.get('drawdown_pct') or 99) <= 3]
+        if _outside:
+            from collections import Counter as _Counter
+            _c = _Counter(x.get('industry') or '未核实' for x in _outside)
+            L.append('**池外新方向（池内贴近新高、观察单未覆盖）**：%s。' % '、'.join(
+                '%s %d只' % (k, v) for k, v in _c.most_common(6)))
+            L.append('- 名单例示：%s。' % '、'.join(
+                '%s（%s，回撤%.1f%%）' % (x['name'], x.get('industry') or '未核实', x.get('drawdown_pct') or 0)
+                for x in _outside[:8]))
+            L.append('- 处理：只列"其他观察"，**不因池子单独进观察名单**；要等梯队成形＋一字助攻证据齐才进备选，'
+                     '无梯队只记录。池子只互证，不改买点与仓位。')
+            L.append('')
+    except Exception:
+        pass
+
+    L.append(GATE.ask('ch14_情景预案', '第十四章 明日观察名单与情景预案',
+        '给三档情景（A 共振修复 / B 分化基准 / C 退潮扩散）各自的触发条件与动作',
+        evidence=dict(_ev, 名单=[g.get('sector') for g in (vw or [])][:8],
+                      池子={'家数': _nhp.get('total'), '今日新增': len(_nhp.get('added_today') or []),
+                           '各组池内只数': {a['concept']: sum(1 for x in (a.get('all_stocks') or [])
+                                                          if str(x.get('code')) in _pidx)
+                                        for a in analyses[:7]}}),
+        hint='情景只定应对框架，不预判结论、不改仓位规则；条件要可观测（一字数/高开/断板股）；'
+             '池外新方向只记录不进名单，除非梯队与一字助攻证据齐'))
+
     L.append('---')
     L.append('')
     L.append('*方法推演学习，不构成投资建议。*')
-    return '\n'.join(L)
+    return _finish(L)
 def main():
     ap = argparse.ArgumentParser(description='收盘复盘文字报告生成器（十四章）')
     ap.add_argument('--date', required=True, help='复盘日 YYYY-MM-DD')
     ap.add_argument('--no-email', action='store_true', help='只生成报告不发邮件')
     ap.add_argument('--out', help='输出路径（回测用，避免覆盖正式报告）')
     ap.add_argument('--facts-out', help='判据包输出路径')
-    ap.add_argument('--verdict-json', help='模型收盘判定 JSON')
+    ap.add_argument('--verdict-json', help='模型收盘判定 JSON（旧接口，第三/十四章用）')
+    ap.add_argument('--verdict', help='模型判定闸门 JSON（判定请求单的答案，键=key）')
     args = ap.parse_args()
     fp = os.path.join(ANALYSIS_DIR, 'review_analysis_%s.json' % args.date)
     if not os.path.exists(fp):
@@ -732,7 +1115,12 @@ def main():
     if args.verdict_json:
         verdict = json.load(open(args.verdict_json, encoding='utf-8'))
         print('[模型判定] 已注入', os.path.basename(args.verdict_json))
-    report = build_report(args.date, ana, verdict)
+    VERDICT_PATH = args.verdict
+    report = build_report(args.date, ana, verdict, verdict_path=args.verdict)
+    jf, mf = GATE.save_request()
+    if jf:
+        print('[判定请求单] %s' % mf)
+        print('[判定覆盖] %s' % GATE.summary())
     os.makedirs(REPORT_DIR, exist_ok=True)
     out = args.out or os.path.join(REPORT_DIR, '%s月%s日收盘复盘.md' % (
         args.date[5:7].lstrip('0'), args.date[8:10].lstrip('0')))

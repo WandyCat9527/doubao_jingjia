@@ -13,6 +13,7 @@
 未核实项明说不编造。只用当日及此前数据，不预知次日。
 """
 import os
+import re
 import sys
 import json
 import argparse
@@ -22,6 +23,7 @@ from collections import defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
 from common import ths_cross as cx
+from common import signals
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, 'config.json')
@@ -102,6 +104,12 @@ def collect(date_str):
     lu, lu_tot, e1 = ds.em_limit_up(ymd)
     lb, lb_tot, e2 = ds.em_limit_break(ymd)
     ld, ld_tot, e3 = ds.em_limit_down(ymd)
+    # 板块归属统一东财概念（用户 2026-12-19 定版）
+    for _arr in (lu, lb, ld):
+        try:
+            attach_em_concepts(_arr or [], date_str)
+        except Exception:
+            pass
     sp_em = max((lu or []), key=lambda x: int(x.get('lbc') or 1), default=None)
     ths = cx.check(date_str, {
         'lu_tot': lu_tot, 'lb_tot': lb_tot, 'ld_tot': ld_tot,
@@ -116,7 +124,44 @@ def collect(date_str):
     }
 
 
-def match_concept(hybk, concept):
+EM_CONCEPT_CACHE = os.path.join(HERE, 'data', 'cache')
+
+
+def attach_em_concepts(stocks, date_str):
+    """给涨停/炸板/跌停池每只股补 `em_concepts`（东财概念板块，接口原样）。
+
+    口径（2026-12-19 用户定）：涨停炸板跌停池的**板块归属按东财概念**；
+    腾讯只筛价格、同花顺只供竞价价格与三池互校，都不参与板块划分。
+    """
+    if not stocks:
+        return stocks
+    codes = [str(x.get('code') or '') for x in stocks if x.get('code')]
+    fp = os.path.join(EM_CONCEPT_CACHE, 'em_concepts_%s.json' % date_str)
+    cache = {}
+    if os.path.exists(fp):
+        try:
+            cache = json.load(open(fp, encoding='utf-8'))
+        except Exception:
+            cache = {}
+    miss = [c for c in codes if c not in cache]
+    if miss:
+        try:
+            got = ds.em_stock_concepts(miss)
+            for c in miss:
+                cache[c] = got.get(c) or []
+            os.makedirs(EM_CONCEPT_CACHE, exist_ok=True)
+            json.dump(cache, open(fp, 'w', encoding='utf-8'), ensure_ascii=False)
+        except Exception:
+            for c in miss:
+                cache.setdefault(c, [])
+    for x in stocks:
+        cs = cache.get(str(x.get('code') or '')) or []
+        x['em_concepts'] = cs
+        x['em_concepts_str'] = ','.join(cs)
+    return stocks
+
+
+def match_concept(hybk, concept, em_concepts=None):
     """判断某个行业是否属于给定"概念"。
 
     兼容两种 concept：
@@ -125,11 +170,18 @@ def match_concept(hybk, concept):
     这样"动态概念池"里的行业名也能参与梯队/一字/炸板等全部分析。
     """
     h = (hybk or '').strip()
+    names = [n.strip() for n in re.split(r'[/、+]', concept or '') if n.strip()]
+    cs = em_concepts or []
+    # ① 组名分支与东财概念**同名**直接归组（合并名如「通信设备/消费电子」靠这一条生效）
+    for nm in names:
+        if nm and nm in cs:
+            return True
+    # ② 行业口径（主判据，单桶、稳定）：东财行业 hybk → 人工桶
     if not h:
         return False
     if concept in CONCEPT_MERGE:
         return hybk_to_concept(h) == concept
-    core = concept.rstrip('ⅡⅢ') if concept else ''
+    core = (names[0] if names else '').rstrip('ⅡⅢ')
     return h == core or h.startswith(core) or core.startswith(h)
 
 
@@ -170,6 +222,8 @@ def concept_groups(coll):
     """按概念合并涨停股，返回 {concept: [涨停股,...]}（只归一个概念）。"""
     g = defaultdict(list)
     for x in coll['lu']:
+        # 单桶归组：一只股只进一个桶，桶名是人工合并名（东财行业 hybk → CONCEPT_MERGE）
+        # 东财概念（em_concepts）不参与归组，只作为事实层与参考分布，避免多属叠加把家数算重
         c = hybk_to_concept(x.get('hybk'))
         if c:
             g[c].append(x)
@@ -229,10 +283,23 @@ def stock_state_sina(code, date_str):
     # 新浪成交量单位是手，同花顺是股 → 统一折成股再算成交额
     vol_factor = 100 if src == '新浪' else 1
     amount_yi = round(cur['volume'] * vol_factor * cur['close'] / 1e8, 2)
+    # 倍天量：当日量 / 前一交易日量（比值与单位无关，两源通用）
+    vol_ratio_prev = None
+    if idx >= 1 and bars[idx - 1].get('volume'):
+        vol_ratio_prev = round(cur['volume'] / float(bars[idx - 1]['volume']), 2)
+    # 昨日是否一字涨停：开盘=收盘=涨停价，用于"逃逸缺口"判定（一字后次日非一字=落袋信号）
+    limit_pct_ = 20 if str(code).startswith(('30', '688')) else 10
+    prior_one_word = False
+    if idx >= 1:
+        prev_close = bars[idx - 1]['close'] or 0
+        lu_price = round(prev_close * (1 + limit_pct_ / 100.0), 2)
+        prior_one_word = bool(prev_close and abs(cur['close'] - lu_price) < 0.02
+                              and abs(cur['open'] - cur['close']) < 0.02)
     return {
         'close': cur['close'], 'change_pct': chg,
         'pct5': pct5, 'pct5_price': p5_price, 'pct5_date': p5_date,
         'tianliang': bool(tian), 'vol_ratio5': tratio, 'amount_yi': amount_yi,
+        'vol_ratio_prev': vol_ratio_prev, 'prior_one_word': prior_one_word,
     }
 
 
@@ -299,7 +366,7 @@ def collect_daily_pools(days, preloaded=None):
 def concept_state_on_day(concept, day_coll, date_str):
     """某概念在某交易日的真实状态（全部来自当日实时池 + 新浪日K）。"""
     lu, lb = day_coll['lu'], day_coll['lb']
-    stocks = [x for x in lu if match_concept(x.get('hybk'), concept)]
+    stocks = [x for x in lu if match_concept(x.get('hybk'), concept, x.get('em_concepts'))]
     ss = sorted(stocks, key=lambda x: (-(int(x.get('lbc') or 1)), int(x.get('first_seal') or 999999)))
     leader = ss[0] if ss else None
     low = [x for x in ss if int(x.get('lbc') or 1) == 1 and x is not leader]
@@ -307,7 +374,7 @@ def concept_state_on_day(concept, day_coll, date_str):
     # 一字助攻候选 = 当日涨停池 ∪ 炸板池（覆盖竞价一字后开板的票）
     cand = {x.get('code'): x for x in ss}
     for x in lb:
-        if match_concept(x.get('hybk'), concept) and x.get('code') not in cand:
+        if match_concept(x.get('hybk'), concept, x.get('em_concepts')) and x.get('code') not in cand:
             cand[x['code']] = x
     ow = one_word_breakdown(list(cand.values()), date_str, leader.get('code') if leader else None)
     return {
@@ -380,11 +447,11 @@ def analyze_concept(concept, stocks, coll, date_str, daily_pools=None, days=None
     # 竞价一字但盘中开板的票落在炸板池，故用并集覆盖；一字判定用新浪日K开盘价，不依赖东财首封字段。
     one_word_cand = {x.get('code'): x for x in ss}
     for x in coll['lb']:
-        if match_concept(x.get('hybk'), concept) and x.get('code') not in one_word_cand:
+        if match_concept(x.get('hybk'), concept, x.get('em_concepts')) and x.get('code') not in one_word_cand:
             one_word_cand[x.get('code')] = x
     ow = one_word_breakdown(list(one_word_cand.values()), date_str, leader.get('code') if leader else None)
     # 风险股：炸板池里属于本概念的
-    risk = [x for x in coll['lb'] if match_concept(x.get('hybk'), concept)]
+    risk = [x for x in coll['lb'] if match_concept(x.get('hybk'), concept, x.get('em_concepts'))]
     max_lbc = max([int(x.get('lbc') or 1) for x in ss], default=0)
     # ===== 近7交易日逐日回溯 =====
     if daily_pools and days:
@@ -458,7 +525,7 @@ def build_prep(date_str, coll, analyses, emotion):
             if code:
                 cand[code] = x
         for x in coll['lb']:
-            if match_concept(x.get('hybk'), concept) and x.get('code') not in cand:
+            if match_concept(x.get('hybk'), concept, x.get('em_concepts')) and x.get('code') not in cand:
                 cand[x['code']] = x
         for code, x in cand.items():
             ths = ds.to_thscode(code)
@@ -476,6 +543,9 @@ def build_prep(date_str, coll, analyses, emotion):
                 expect = '修复'
             elif st.get('tianliang') and st.get('change_pct', 0) < 5:
                 expect = '弱转强观察'
+            # 天量质量评级（换手来自涨停池 hs；缺字段则标"换手未核实"，不编造）
+            tq = signals.tianliang_grade(st.get('vol_ratio5'), x.get('turnover'),
+                                         st.get('vol_ratio_prev'))
             stocks.append({
                 'name': x.get('name'), 'code': str(code), 'thscode': ths,
                 'limit_pct': 20 if str(code).startswith(('30', '688')) else 10,
@@ -483,6 +553,10 @@ def build_prep(date_str, coll, analyses, emotion):
                 'prior_state': {
                     '连板数': lbc, '5日涨幅': st.get('pct5'), '成交额亿': st.get('amount_yi'),
                     '天量': st.get('tianliang'), '量比5日': st.get('vol_ratio5'), '断板': broken,
+                    '换手率': (round(float(x['turnover']), 2) if x.get('turnover') is not None else None),
+                    '倍天量': tq.get('beitianliang'),
+                    '天量评级': tq.get('quality'), '天量质量说明': tq.get('note'),
+                    '昨日一字': st.get('prior_one_word'),
                 },
                 'expectation': expect,
             })
@@ -552,34 +626,19 @@ def market_breadth(date_str=None):
     """
     today = datetime.datetime.now().strftime('%Y-%m-%d')
     if date_str and date_str != today:
-        return {'ok': False, 'note': '历史日（%s）无法回溯全市场涨跌家数，未核实' % date_str}
-    try:
-        snap = ds.all_market_snapshot()
-    except Exception as e:
-        return {'ok': False, 'note': '全市场快照抓取失败: %s' % e}
-    if isinstance(snap, dict) or not snap:
-        return {'ok': False, 'note': '全市场快照抓取失败'}
-    up = down = flat = over5 = over9 = under5 = under9 = 0
-    for r in snap:
-        p = r.get('change_pct')
-        if p is None:
-            continue
-        if p > 0:
-            up += 1
-        elif p < 0:
-            down += 1
-        else:
-            flat += 1
-        if p >= 9.7:
-            over9 += 1
-        elif p >= 5:
-            over5 += 1
-        elif p <= -9.7:
-            under9 += 1
-        elif p <= -5:
-            under5 += 1
-    return {'ok': True, 'total': len(snap), 'up': up, 'down': down, 'flat': flat,
-            'up5': over5, 'up9': over9, 'down5': under5, 'down9': under9}
+        return {'ok': False, 'note': '历史日（%s）无法回溯涨跌家数，未核实' % date_str}
+    # 对照表（2026-12-19）：主源＝东财指数家数字段，无回退、不自算兜底；取不到/为0写未核实
+    _em = ds.em_index_breadth()
+    if _em:
+        return {'ok': True, 'up': _em['up'], 'down': _em['down'], 'flat': _em['flat'],
+                'up5': None, 'up9': None, 'under5': None, 'under9': None,
+                'source': '东财指数家数字段（f104/f105/f106）',
+                'note': '涨跌幅分布（≥5%/≥9.7% 等）需全市场逐只，主源未提供时留空，不自算兜底'}
+    # 东财指数家数不可得 → 按对照表**不自算兜底**，直接写未核实（不拿新浪全市场快照自算顶替）
+    return {'ok': False,
+            'source': '东财指数家数字段（本次不可达）',
+            'note': '涨跌家数主源＝东财指数家数字段；本机 push2 全部节点 503，取不到即写未核实，'
+                    '不自行用全市场快照统计顶替（对照表 2026-12-19：市场宽度无回退、不自算兜底）'}
 
 
 def dynamic_concepts(coll, limit=8):
@@ -634,8 +693,28 @@ def main():
 
     analyses = []
     for concept, stocks in cg.items():
-        analyses.append(analyze_concept(concept, stocks, coll, date_str,
-                                        daily_pools=daily_pools, days=days))
+        a = analyze_concept(concept, stocks, coll, date_str,
+                            daily_pools=daily_pools, days=days)
+        # 东财概念参考层（不参与归组、不参与助攻计数）：
+        # 组内涨停股的东财概念分布 + 组名各分支在东财概念里对应的全市场涨停家数（多属重叠、不加总）
+        try:
+            from common import board_rule as brd
+            a['em_concept_dist'] = dict(brd.theme_counter([x.get('em_concepts') for x in stocks], top=8))
+            if a['em_concept_dist']:
+                a['em_concept_main'] = next(iter(a['em_concept_dist']))
+            names = [n.strip() for n in re.split(r'[/、+]', concept) if n.strip()]
+            seen = {}
+            for x in (coll.get('lu') or []):
+                for c in (x.get('em_concepts') or []):
+                    if not brd.is_theme(c):
+                        continue
+                    if any(c == nm or (len(nm) >= 2 and nm in c) for nm in names):
+                        seen.setdefault(c, set()).add(x.get('code'))
+            a['em_concept_market'] = {k: len(v) for k, v in
+                                      sorted(seen.items(), key=lambda kv: -len(kv[1]))[:6]}
+        except Exception:
+            a['em_concept_dist'] = {}
+        analyses.append(a)
     # 热门概念排序：先家数，再梯队高度（连板/连续天数）、一字助攻、主线条数——
     # "家数+梯队最强"才是用户口径，单看家数会把一字板扎堆的低位方向排低
     analyses.sort(key=lambda a: (-(a['涨停家数']),
@@ -672,8 +751,10 @@ def main():
         print('  复盘外新板块:', '、'.join('%s %d只' % (r['industry'], r['cnt']) for r in new_sectors[:6]))
     ths = coll.get('ths') or {}
     if ths.get('ok'):
-        print('  同花顺校验: 涨停%d/炸板%d/跌停%d, 天梯最高%s板(%s), 冲突%d条' % (
-            ths['up_cnt'], ths['br_cnt'], ths['dn_cnt'], ths['max_board'],
+        _c = lambda v: '未核实' if v is None else str(v)  # noqa: E731
+        print('  同花顺校验: 涨停%s/炸板%s/跌停%s, 天梯最高%s板(%s), 冲突%d条' % (
+            _c(ths.get('up_cnt')), _c(ths.get('br_cnt')), _c(ths.get('dn_cnt')),
+            _c(ths.get('max_board')),
             cx.layers_text(ths.get('layers')), len(ths.get('conflicts') or [])))
     else:
         print('  同花顺校验: 未核实（接口失败），仅东财单源')

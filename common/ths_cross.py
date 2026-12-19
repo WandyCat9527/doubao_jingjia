@@ -21,9 +21,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import ths_source as ths  # noqa: E402
 
 
-def _pool(kind):
+def _pool(kind, date_str=None):
+    """按交易日取同花顺池（必须显式带 date_ms，否则接口回退到服务端当天）。"""
     try:
-        return ths.limit_pool(kind) or None
+        return ths.limit_pool(kind, date_str=date_str) or None
     except Exception:
         return None
 
@@ -88,7 +89,7 @@ def check(date_str, em, replay=False):
     任何一项抓取失败，对应字段为 None，并在 notes 里写明「未核实」。
     """
     em = em or {}
-    up, br, dn = _pool('up'), _pool('break'), _pool('down')
+    up, br, dn = _pool('up', date_str), _pool('break', date_str), _pool('down', date_str)
     lad = _ladder(date_str)
 
     by_code = {}
@@ -126,15 +127,25 @@ def check(date_str, em, replay=False):
         th_name = ((lad.get('names') or {}).get(th_max) or [None])[0]
     if th_max is None:
         notes.append('连板天梯校验未核实')
-    elif em_max and th_max and (em_max != th_max or (em_name and th_name and em_name != th_name)):
-        conflicts.append('空间板 东财%s(%d板)/同花顺%s(%d板)' % (
-            em_name or '未核实', em_max, th_name or '未核实', th_max))
+    elif em_max and th_max and em_max != th_max:
+        conflicts.append('空间板高度 东财%d板(%s)/同花顺%d板(%s)' % (
+            em_max, em_name or '未核实', th_max, th_name or '未核实'))
+    elif em_max and th_max and em_max == th_max and em_name and th_name and em_name != th_name:
+        # 同高度但龙头名不同：常见于同板数并列，先看东财那只是否在该层名单里
+        layer_names = ((lad or {}).get('names') or {}).get(th_max) or []
+        if em_name in layer_names:
+            notes.append('空间板同为%d板，存在并列（东财取%s、同花顺取%s），高度一致不算冲突'
+                         % (th_max, em_name, th_name))
+        else:
+            conflicts.append('空间板 东财%s(%d板)/同花顺%s(%d板)' % (em_name, em_max, th_name, th_max))
 
     if replay:
         notes.append('同花顺池取的是当日终态（非11:30快照），家数差异含时点因素')
+    if up is None and br is None and dn is None and lad:
+        notes.append('同花顺涨跌停池返回空（非交易日或当日池未更新），仅连板天梯参与校验')
 
     return {
-        'ok': bool(up is not None),
+        'ok': bool(up is not None or lad is not None),
         'up_cnt': lu_t, 'br_cnt': lb_t, 'dn_cnt': ld_t,
         'max_board': th_max, 'space_name': th_name,
         'layers': (lad or {}).get('layers') or {},

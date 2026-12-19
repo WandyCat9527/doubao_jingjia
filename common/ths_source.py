@@ -280,7 +280,20 @@ def _is_st(x):
     return name.startswith('ST')
 
 
-def limit_pool(kind='up', include_st=False):
+def date_ms(date_str):
+    """'YYYY-MM-DD'/'YYYYMMDD' → 该日 Asia/Shanghai 00:00:00 的毫秒时间戳（接口要 date_ms）。"""
+    if not date_str:
+        return None
+    d = str(date_str).replace('-', '')
+    try:
+        dt = datetime.datetime.strptime(d, '%Y%m%d').replace(
+            tzinfo=datetime.timezone(datetime.timedelta(hours=8)))
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def limit_pool(kind='up', include_st=False, date_str=None, size=200):
     """涨跌停/炸板池。
 
     kind: 'up' 涨停 / 'down' 跌停 / 'break' 炸板
@@ -291,10 +304,17 @@ def limit_pool(kind='up', include_st=False):
     path = _POOL.get(kind)
     if not path:
         return None
-    d = _call(path)
-    if d is None:
-        return None
-    items = d.get('item') or []
+    # 必须显式给 date_ms，否则接口回退到"服务端当前自然日"，回补历史日会拿到空池
+    items, page = [], 1
+    while True:
+        d = _call(path, date_ms=date_ms(date_str), page=page, size=size)
+        if d is None:
+            return None if page == 1 else items
+        items.extend(d.get('item') or [])
+        pg = d.get('pagination') or {}
+        if page >= int(pg.get('pages') or 1):
+            break
+        page += 1
     if not include_st:
         items = [x for x in items if not _is_st(x)]
     return items

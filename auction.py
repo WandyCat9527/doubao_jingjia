@@ -103,18 +103,11 @@ def do_sample(date_str, stage):
     def _ths_of(code):
         return ths_map.get(ths.to_ths_code(code)) or {}
 
-    # 腾讯暂停取数（2026-12-18 用户决定）：只给同花顺缺价的代码做兜底，不再全量拉取做旁证
+    # 数据源分工（2026-12-19 用户定版）：竞价采样与开盘价＝同花顺主源、新浪回退；
+    # 腾讯只用于百日新高候选的价格预筛，**不参与竞价价格**，这里不再取用。
     tencent = {}
     ten_ms = 0
-    need_tc = [c for c in codes if not _ths_of(c).get('auction_price')]
-    if need_tc:
-        t0 = time.perf_counter()
-        tencent = ds.tencent_quotes(need_tc)
-        ten_ms = (time.perf_counter() - t0) * 1000
-
-    # 只有两源都缺的代码才去打新浪，且必须还在预算内
-    pending = [c for c in codes if not (_ths_of(c).get('auction_price')
-                                        or (tencent.get(ds.to_market_code(c)) or {}).get('price') or 0)]
+    pending = [c for c in codes if not _ths_of(c).get('auction_price')]
     spent = time.perf_counter() - t_start
     sina = {}
     sina_used = False
@@ -261,18 +254,10 @@ def do_collect(date_str):
             }
         else:
             idx_out[name] = {'open': None, 'open_pct': None, '_note': '未核实'}
-    # 新浪缺（限频/空壳）时用腾讯补，避免指数整段"未核实"或算出 -100%
-    miss = [n for n, v in idx_out.items() if v.get('open') is None]
-    if miss:
-        tq0 = ds.tencent_quotes([prep['indices'][n] for n in miss])
-        for n in miss:
-            q = tq0.get(ds.to_market_code(prep['indices'][n])) if isinstance(tq0, dict) else None
-            if q and isinstance(q, dict) and q.get('open') and q.get('prev_close'):
-                idx_out[n] = {
-                    'open': q['open'], 'prev_close': q['prev_close'],
-                    'open_pct': round((q['open'] / q['prev_close'] - 1) * 100, 2),
-                    '_src': '腾讯',
-                }
+    # 指数只认新浪（2026-12-19 用户定版）；新浪限频/空壳就写未核实，不拿别源顶替，避免算出 -100%
+    for n, v in idx_out.items():
+        if v.get('open') is None:
+            v['_src'] = '未核实（新浪缺数，指数不跨源顶替）'
     # 个股开盘价：同花顺优先（日K当日 open 为定版；日K未写入时回落 final 快照 auction_price 并标"未定版"），
     # 新浪 / 腾讯只做校验与兜底——竞价环节所有价格一律以同花顺为准。
     # 实测教训：09:25:07 时 final 快照的 auction_price 与真实开盘价可能不一致
@@ -318,12 +303,8 @@ def do_collect(date_str):
                 ths_opens[code_] = h_open_fb[code_]
                 provisional = True
 
-    # 腾讯暂停取数（2026-12-18 用户决定）：只给同花顺与新浪都缺数的代码兜底
+    # 腾讯不参与开盘价（同花顺主源、新浪回退）；缺数就写未核实
     tencent = {}
-    need_tc = [c for c in codes if c not in ths_opens
-               and not ((sina.get(ds.to_market_code(c)) or {}).get('open') or 0)]
-    if need_tc:
-        tencent = ds.tencent_quotes(need_tc)
 
     open_out = {}
     open_check = {'checked': 0, 'match': 0, 'mismatch': [],
@@ -364,11 +345,23 @@ def do_collect(date_str):
         if h_open and (s_open or t_open):
             w_val, w_src = (s_open, '新浪') if s_open else (t_open, '腾讯')
             open_check['checked'] += 1
+            open_check.setdefault('by_src', {})
+            open_check['by_src'][w_src] = open_check['by_src'].get(w_src, 0) + 1
             if abs(w_val - h_open) < 0.005:
                 open_check['match'] += 1
             elif len(open_check['mismatch']) < 10:
                 open_check['mismatch'].append({
                     'name': names[code_], 'ths': h_open, 'src': w_src, 'price': w_val})
+
+    # 对照表（2026-12-19）：开盘价主源同花顺、新浪逐只回退，**大面积回退要标注**
+    _fb = (open_check.get('by_src') or {}).get('新浪', 0)
+    _tt = max(open_check.get('checked') or 0, 1)
+    open_check['fallback'] = _fb
+    open_check['fallback_pct'] = round(_fb / _tt * 100, 1)
+    open_check['large_fallback'] = bool(_fb >= 10 or (_fb / _tt) >= 0.2)
+    if open_check['large_fallback']:
+        open_check['note'] = ('开盘价大面积回退新浪：%d/%d（%.1f%%），本次开盘价以新浪为准，'
+                              '与同花顺口径可能不一致，已在报告中标注' % (_fb, _tt, open_check['fallback_pct']))
 
     # 三大池（用今日日期）
     ymd = date_str.replace('-', '')
@@ -616,11 +609,15 @@ def scan_boards(prep, coll, lu_items=None, top_pct=10):
     板块涨幅取东财板块列表。观察单外且上榜的标"新方向"；涨停≥2只且有≥2板的标"梯队齐·进备选"。
     只做描述与线索，不给买点。
     """
-    boards = ds.em_boards('concept')
+    # 对照表（2026-12-19）：竞价板块扫描主源＝东财概念板块榜，**无回退**，失败写未核实
+    boards = ds.em_boards('concept', allow_fallback=False)
     if not boards:
-        return {'ok': False, 'note': '东财概念板块列表抓取失败'}
+        return {'ok': False, 'source': 'none', 'note': '东财概念板块列表抓取失败（板块扫描只认东财，不拿别源顶替）'}
+    _src = (boards[0].get('source') or 'eastmoney')
+    _src_txt = {'eastmoney': '东财概念板块', 'sina': '新浪板块（东财不可达兜底，非东财口径）'}.get(_src, _src)
     by_code = {b['code']: b for b in boards}
     concept_codes = set(by_code)  # 只认东财"概念板块"清单里的板块，行业/地区/属性分组一律不算
+    concept_names = {b['name'] for b in boards}  # 板块清单与个股所属板块可能来自不同源（东财/新浪），名称也认
     junk = ('昨日', '连板', '打板', '破净', '次新', '预增', '预亏', '预警', '亏损', '摘帽',
             '融资', '融券', '转融', '股通', 'MSCI', '标普', '富时', '重仓', '举牌',
             '减持', '增持', '回购', '股权', '质押', '定增', '转债', '基金', '社保', 'QFII',
@@ -638,7 +635,7 @@ def scan_boards(prep, coll, lu_items=None, top_pct=10):
         lbc = int(x.get('lbc') or 1)
         for bk in ds.em_stock_boards(code) or []:
             bk_code, nm = bk.get('code') or '', bk.get('name') or ''
-            if bk_code not in concept_codes or not _clean(nm):
+            if (bk_code not in concept_codes and nm not in concept_names) or not _clean(nm):
                 continue
             cnt[nm] = cnt.get(nm, 0) + 1
             max_lbc[nm] = max(max_lbc.get(nm, 0), lbc)
@@ -684,7 +681,9 @@ def scan_boards(prep, coll, lu_items=None, top_pct=10):
         'pool': [{'name': r['name'], 'lu_cnt': r['lu_cnt'], 'max_lbc': r['max_lbc'],
                   'stocks': r.get('stocks'), 'in_watch': r['in_watch']}
                  for r in rank_cnt if r['pool_ready']][:5],
-        'note': '东财概念板块：涨幅榜取板块列表前列；涨停家数榜用涨停股所属板块反查累计',
+        'source': _src,
+        'note': '%s：涨幅榜取板块列表前列；涨停家数榜用涨停股所属板块反查累计%s'
+                % (_src_txt, '' if _src == 'eastmoney' else '（兜底源，板块名与家数不可与东财混用）'),
     }
 
 

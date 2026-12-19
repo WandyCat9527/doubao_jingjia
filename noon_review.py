@@ -28,6 +28,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
+from common import model_gate
 from common import mailer
 from common import ths_cross as cx
 from review_engine import (load_config, prev_trade_day, next_trade_day,
@@ -527,8 +528,15 @@ def pattern_facts(coll, rows, prev_ana, date_str):
     return out
 
 
+GATE = None
+
+
 def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=None, pattern=None):
+    global GATE
     dt = datetime.datetime.strptime(coll['date'], '%Y-%m-%d')
+    date_str = date_str or coll['date']
+    GATE = model_gate.Gate('noon', date_str)
+    GATE.load()
     replay = coll['replay']
     idx_txt, emo_txt, sp_txt, E = emotion_block(coll, prev_emo)
     L = []
@@ -553,8 +561,15 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
             phase = '退潮加深'
         else:
             phase = '分化、未确认反转'
-    L.append('- 情绪判断：%s（依据：涨停%d/炸板%d/跌停%d，封板率%s）。' % (
+    L.append('- 脚本口径（只作对照）：%s（涨停%d/炸板%d/跌停%d，封板率%s）。' % (
         b(phase), E['lu'], E['lb'], E['ld'], ('%.0f%%' % E['seal']) if E['seal'] else '未核实'))
+    L.append('')
+    L.append(GATE.ask('n1_情绪定性', '一、情绪与空间板',
+        '上午半天的情绪怎么定：是修复延续、分化还是退潮加深，证伪条件是什么',
+        evidence={'date': date_str, '昨日': prev_emo, '涨停': E['lu'], '炸板': E['lb'],
+                  '跌停': E['ld'], '封板率': E['seal'], '空间板': E.get('space'),
+                  '指数': idx_txt, '脚本口径': phase},
+        hint='半天数据不足以定全天，明确写"待收盘确认"的条件；不改仓位'))
     L.append('')
 
     # 二、主线梯队
@@ -573,6 +588,17 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     for r in outside:
         L.append('- 观察单外新扩散：%s涨停%d只，龙头%s%d板，5日涨幅未核实，一字助攻0只，只观察，收盘梯队延续再评估。' % (
             b(r['concept']), r['lu_cnt'], (r['leader']['name'] or '未核实'), r['leader']['lbc']))
+    L.append('')
+    L.append(GATE.ask('n2_主线梯队解读', '二、主线梯队',
+        '上午的梯队进度说明什么：哪条线在加强、哪条在退、龙头卡位是否已定，下午看什么',
+        evidence={'date': date_str, '板块': [{'概念': r['concept'], '涨停': r['lu_cnt'],
+                                         '梯队天': r['echelon_days'], '龙头': r['leader']['name'],
+                                         '龙头连板': r['leader']['lbc'],
+                                         '一字助攻': (r.get('one_word') or {}).get('tot'),
+                                         '5日涨幅': r['pct5'], '主线三条过': r['passed']}
+                                        for r in top],
+                  '观察单外': [{'概念': r['concept'], '涨停': r['lu_cnt']} for r in outside]},
+        hint='只判进度与卡位，不做全天结论；数据未核实就写未核实'))
     L.append('')
 
     # 三、形态：事实由脚本算，判定交模型（--pattern-json）
@@ -671,8 +697,18 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     L.append('- 下午与明日竞价重点：下午看炸板家数是否收窄、空间板能否守住、首板群是否继续扩散；'
              '明日竞价只认天量龙头抢筹上跳弱转强加一字助攻，一字加速仍不追。')
     L.append('')
+    L.append(GATE.ask('n3_下午重点', '七、重点关注排序',
+        '下午与明日竞价真正要盯的 2-3 件事、要放弃的，各给触发条件',
+        evidence={'date': date_str, '强板块': [{'概念': r['concept'], '涨停': r['lu_cnt'],
+                                          '龙头': r['leader']['name'], '龙头连板': r['leader']['lbc']}
+                                         for r in strong],
+                  '个股超预期': [n for n, c, stt in sup[:5]], '涨停': E['lu'], '跌停': E['ld'],
+                  '封板率': E['seal']},
+        hint='下午盘中拉升一律不追；触发条件必须是可观测的（炸板家数、空间板是否守住、一字数）'))
+    L.append('')
     L.append('方法推演学习，不构成投资建议。')
-    return '\n'.join(L)
+    text = '\n'.join(L)
+    return GATE.fill(text)
 
 
 def r_of(rows, concept):
@@ -701,6 +737,7 @@ def main():
     ap.add_argument('--replay', action='store_true', help='事后回放：用30分钟K还原11:30快照')
     ap.add_argument('--no-email', action='store_true')
     ap.add_argument('--pattern-json', help='模型形态判定结果 JSON（items:[{title,verdict,detail}]）')
+    ap.add_argument('--verdict', help='模型判定闸门 JSON（默认按路径自动加载）')
     args = ap.parse_args()
     coll = collect(args.date, args.replay)
     prev_fp = os.path.join(PREP_DIR, 'review_analysis_%s.json' % prev_trade_day(args.date))
@@ -746,6 +783,10 @@ def main():
     out = os.path.join(REPORT_DIR, '%d月%d日中午复盘.md' % (
         int(args.date[5:7]), int(args.date[8:10])))
     open(out, 'w', encoding='utf-8').write(report)
+    jf, mf = GATE.save_request()
+    if jf:
+        print('[判定请求单]', mf)
+        print('[判定覆盖]', GATE.summary())
     print('[快照]', snap_fp)
     print('[报告生成]', out)
     print(report.splitlines()[0])

@@ -13,11 +13,42 @@ import os
 import sys
 import json
 import argparse
+import glob
 import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
+from common import signals
+from common import model_gate
 from auction import load_prep, sample_path, all_codes, calc_jump, PREP_DIR, REPORT_DIR
+
+GATE = None
+
+
+def load_pool(date_str):
+    """[未使用·保留备查] 百日新高池读取。用户定：竞价不引用池子，竞价只做竞价时点的事。"""
+    fp = os.path.join(PREP_DIR, 'new_high_pool_%s.json' % date_str)
+    if not os.path.exists(fp):
+        cands = sorted(glob.glob(os.path.join(PREP_DIR, 'new_high_pool_*.json')))
+        cands = [c for c in cands if os.path.basename(c)[len('new_high_pool_'):-5] <= date_str]
+        if not cands:
+            return {}
+        fp = cands[-1]
+    try:
+        d = json.load(open(fp, encoding='utf-8'))
+        d['_used_date'] = os.path.basename(fp)[len('new_high_pool_'):-5]
+        return d
+    except Exception:
+        return {}
+
+
+def _finish(L):
+    """占位符换成模型判定（无判定则标待判定）。"""
+    text = '\n'.join(L)
+    if GATE is not None:
+        text = GATE.fill(text)
+    return text
+
 
 # 仓位数映射
 POSITION_MAP = {3: '70%', 2: '50%', 1: '30%', 0: '0'}
@@ -70,8 +101,8 @@ def sample_window_note(samples):
     return '三档采样实际时间%s已过竞价窗口(09:15~09:25)，按规则作废，竞价上跳不可核实' % actual.split(' ')[1]
 
 
-def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, phase=''):
-    """个股预期判定：超预期/符合预期/低于预期/未核实（严格按学习笔记口径）。
+def _judge_core(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, phase=''):
+    """个股预期判定：超预期/谨慎符合预期/符合预期/低于预期/未核实（严格按学习笔记口径）。
 
     1) 预期线按昨日定位分档：
        - 核心连板（≥2板）：高开5点=正常预期，平开=严重不及预期；超预期线8点（参数）。
@@ -92,7 +123,8 @@ def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, 
     if broken or ('修复' in expect) or ('弱转强' in expect):
         base, super_line = -5.0, 3.0   # 断板/前弱：低开5点=正常预期，高开3-4点=弱转强
     elif lbc >= 2:
-        base, super_line = 5.0, 8.0    # 核心连板：高开5点=正常预期
+        # 核心连板：高开5点=正常预期；超预期线取6点（资料：6-7点即超预期，但需≥2只一字助攻校验匹配度）
+        base, super_line = 5.0, 6.0
     else:
         base, super_line = 3.0, 6.0    # 首板/低位
     taut = '，退潮期高开易被砸' if '退潮' in (phase or '') else ''
@@ -100,13 +132,13 @@ def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, 
     if jump is not None and jump >= 5:
         return '超预期', '末段上跳%.1f个点超预期%s' % (jump, taut), True
     if open_pct >= super_line:
-        # 高开匹配度：一个一字助攻≈3个点
-        need = 3 if open_pct >= 9 else (2 if open_pct >= 6 else (1 if open_pct >= 4 else 0))
-        if assist_cnt < need:
-            reason = '高开%s超预期，匹配不足：板块一字助攻%d只<需%d只，防高开透支%s' % (
-                fmt_pct(open_pct), assist_cnt, need, taut)
-            return '超预期', reason, False
-        return '超预期', '高开%s超预期，匹配%d只一字助攻%s' % (fmt_pct(open_pct), assist_cnt, taut), True
+        # 高开匹配度：一个一字助攻≈3个点（口径统一在 common/signals.py，此处只调用）
+        am = signals.assist_match(open_pct, assist_cnt)
+        if am.get('ok') is False:
+            return '超预期', '高开%s超预期·%s：%s%s' % (
+                fmt_pct(open_pct), am['label'], am['note'], taut), False
+        return '超预期', '高开%s超预期，匹配%d只一字助攻（%s）%s' % (
+            fmt_pct(open_pct), assist_cnt, am['label'], taut), True
     if broken:
         if open_pct < base:
             return '低于预期', '断板后低开%s，弱于正常预期(%s)' % (fmt_pct(open_pct), fmt_pct(base)), True
@@ -116,9 +148,28 @@ def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, 
         return '低于预期', '低开%s' % fmt_pct(open_pct), True
     if lbc >= 2 and open_pct < 2:
         return '低于预期', '平开/微开%s，核心标的高开5点为正常预期，严重不及预期' % fmt_pct(open_pct), True
+    # 2-3 点档：核心连板（≥2板）落在诱多风险区——不加仓、极限三成、等开盘第一笔（2026-12-19 经用户同意新增档位）
+    if lbc >= 2 and 2 <= open_pct < 4:
+        return '谨慎符合预期', '开%s，落在2-3点诱多风险区：无需助攻但须开盘第一笔向上并拉升5个点才确认，极限三成不加仓%s' % (
+            fmt_pct(open_pct), taut), True
     if open_pct < base:
         return '符合预期', '开%s，低于标准预期%s但未转弱' % (fmt_pct(open_pct), fmt_pct(base)), True
     return '符合预期', '开%s，标准预期%s附近' % (fmt_pct(open_pct), fmt_pct(base)), True
+
+
+def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, phase=''):
+    """判定入口：先走 _judge_core 的口径，再叠加"逃逸缺口"标注（不改判定本身）。
+
+    逃逸缺口（学习笔记 04）：昨日一字加速，今日只要不是一字，就是落袋为安信号。
+    标注只加风险说明，不改超预期/低于预期的等级，避免影响既有主线放行逻辑。
+    """
+    judge, reason, matched = _judge_core(open_pct, jump, expect, is_one_word,
+                                         prior_state or {}, assist_cnt, phase)
+    esc, esc_note = signals.escape_gap((prior_state or {}).get('昨日一字'), is_one_word,
+                                      (prior_state or {}).get('连板数'))
+    if esc and judge != '未核实':
+        reason = '%s｜%s' % (reason, esc_note)
+    return judge, reason, matched
 
 
 def four_checks(coll, boards, prep, samples=None):
@@ -151,9 +202,14 @@ def four_checks(coll, boards, prep, samples=None):
           '%s——%s' % ('；'.join(ml_detail[:3]), '全线未过主线三条，拦' if not mainline_pass else '有板块过三条'))
     # 抢筹为术（弱转强7条件：末段上跳≥5 + 天量 + 前一字助攻支持）
     wtq = []
+    vetoed = []
     for b in boards:
         for r in b['stocks']:
             if r['jump'] is not None and r['jump'] >= 5 and not r['one_word']:
+                # 竞价下压一票否决：末段上跳但盘中从高位被砸下来的，不算抢筹（"失败案例九成源于竞价下压"）
+                if r.get('peak_drop') is not None and r['peak_drop'] >= 3:
+                    vetoed.append('%s上跳%.1f点但下压%.1f点' % (r['name'], r['jump'], r['peak_drop']))
+                    continue
                 wtq.append('%s上跳%.1f点' % (r['name'], r['jump']))
     qiang_pass = len(wtq) > 0 and mainline_pass
     qiang_desc = ('%s；需天量龙头且主线支持——%s' % ('、'.join(wtq[:3]), '过' if qiang_pass else '拦')) if wtq \
@@ -162,6 +218,8 @@ def four_checks(coll, boards, prep, samples=None):
         note = sample_window_note(samples)
         if note:
             qiang_desc += '（%s）' % note
+    if vetoed:
+        qiang_desc += '；竞价下压否决：%s' % '、'.join(vetoed[:3])
     c3 = ('抢筹为术', qiang_pass, qiang_desc)
     # 助攻为器
     total_assist = sum(len(b['assist']) for b in boards)
@@ -329,7 +387,9 @@ def build_facts(date_str, prep, coll, samples):
             'stocks': [{'name': r.get('name'), 'pct': r.get('pct'), 'jump': r.get('jump'),
                        'judge': r.get('judge'), 'amount': r.get('amount'),
                        'one_word': r.get('one_word'), 'is_leader': r.get('is_leader'),
-                       'expect': r.get('expect')}
+                       'expect': r.get('expect'),
+                       '竞价下压': r.get('peak_drop'), '下压定性': r.get('drop_flag'),
+                       '天量评级': (r.get('tianliang_quality') or None)}
                       for r in (b.get('stocks') or [])],
         })
     stages = {}
@@ -355,6 +415,7 @@ def build_facts(date_str, prep, coll, samples):
             '竞价跌停股': [x.get('name') if isinstance(x, dict) else x for x in (coll.get('limit_down') or [])],
         },
         '昨日情绪状态': (prep.get('emotion') or {}).get('状态'),
+        '开盘价来源': coll.get('open_check'),
         '板块': boards,
         '观察单外新方向': [x.get('name') for x in (coll.get('offlist') or []) if isinstance(x, dict)][:10],
         '取数错误': coll.get('_errors'),
@@ -382,6 +443,19 @@ def build_report(date_str, prep, coll, samples, verdict=None):
         n = max((len(b['assist']) for b in boards), default=0)
         position = POSITION_MAP.get(min(n, 3), '30%')
         first = '做，有买点，仓位%s' % position
+    global GATE
+    GATE = model_gate.Gate('auction', date_str)
+    GATE.load()
+    _oc = coll.get('open_check') or {}
+    _ev = {'date': date_str, '开盘价来源': {'checked': _oc.get('checked'), 'match': _oc.get('match'),
+                                          'fallback': _oc.get('fallback'),
+                                          'fallback_pct': _oc.get('fallback_pct'),
+                                          'large_fallback': _oc.get('large_fallback'),
+                                          'note': _oc.get('note')},
+           '指数开盘': {k: v.get('open_pct') for k, v in (coll.get('indices') or {}).items()},
+           '竞价涨停': coll.get('auction_limit_up_total'), '涨停': coll.get('limit_up_total'),
+           '炸板': coll.get('limit_break_total'), '跌停': coll.get('limit_down_total'),
+           '结论': first}
     L = []
     L.append('# %s竞价结论：%s（竞价备选排序样例）' % (date_str, first))
     L.append('')
@@ -406,6 +480,10 @@ def build_report(date_str, prep, coll, samples, verdict=None):
         (coll.get('limit_up_total', 0) / max(coll.get('limit_up_total', 0) + coll.get('limit_break_total', 0), 1)) * 100,
         coll.get('limit_up_total', 0), coll.get('limit_break_total', 0)))
     L.append('')
+    L.append(GATE.ask('a1_盘面定性', '竞价盘面',
+        '竞价盘面说明什么：指数与竞价涨停/跌停结构是修复还是退潮加剧，集合竞价的方向在哪',
+        evidence=_ev, hint='只解读竞价时点的结构，不预测全天；数据未核实就说未核实'))
+    L.append('')
     # 第二章
     L.append('## 昨日观察单核对')
     L.append('')
@@ -419,12 +497,26 @@ def build_report(date_str, prep, coll, samples, verdict=None):
                 r['name'], r['price'], fmt_pct(r['pct']), r['reason'], r['judge']))
         L.append('**%s：%s。** %s。%s' % (bx['title'], assist_desc, '；'.join(segs), '**%s。**' % bx['summary']))
         L.append('')
+    L.append(GATE.ask('a2_核对解读', '昨日观察单核对',
+        '逐板块给一句结论：该板块今天是延续、分化还是退，谁最值得跟、谁该放弃',
+        evidence=dict(_ev, 板块=[{'板块': bx['title'], '一字助攻': len(bx['assist']),
+                                '脚本小结': bx['summary'],
+                                '个股': [{'name': r['name'], 'pct': r['pct'], 'judge': r['judge'],
+                                          '下压': r.get('peak_drop')} for r in bx['stocks']][:10]}
+                               for bx in boards]),
+        hint='个股判定与过拦已由脚本给出，你只做板块级归纳与取舍'))
+    L.append('')
     # 第三章（desc 已含"拦/过"结论，不重复拼接）
     L.append('## 四条核对')
     L.append('')
     for name, passed, desc in checks:
         L.append('**%s：** %s' % (name, desc))
         L.append('')
+    L.append(GATE.ask('a3_四条解读', '四条核对',
+        '把情绪/主线/抢筹/助攻四条串成一句：今天到底能不能做，卡在哪一条',
+        evidence=dict(_ev, 四条=[{'条': c[0], '过拦': c[1], '说明': c[2]} for c in checks]),
+        hint='过/拦与仓位由脚本算，你写卡点与理由；不得改仓位数字'))
+    L.append('')
     # 第四章
     # 模型竞价评定
     if isinstance(verdict, dict):
@@ -486,6 +578,17 @@ def build_report(date_str, prep, coll, samples, verdict=None):
             i, bxb['sector'], bl['name'], bl['price'], fmt_pct(bl['pct']), reason_in, reason_bad))
         L.append('')
     # 第五章
+    L.append(GATE.ask('a4_排序理由', '竞价备选排序',
+        '给出备选排序的理由：为什么这个板块/这只股排前面，为什么不买',
+        evidence=dict(_ev, 备选=[{'板块': c['b'].get('sector'), '龙头': (c.get('leader') or {}).get('name'),
+                                '一字助攻': len(c['b'].get('assist') or []),
+                                '超预期只数': c['b'].get('super_cnt'),
+                                '不匹配只数': c['b'].get('super_nomatch'),
+                                '个股': [{'name': r['name'], 'pct': r['pct'], 'judge': r['judge']}
+                                       for r in (c['b'].get('stocks') or [])][:6]}
+                               for c in (passed or [])][:3]),
+        hint='排序按三门槛四层，不要凭感觉；不买的要写明缺哪一条'))
+    L.append('')
     L.append('## 其他观察')
     L.append('')
     L.extend(overnight_block(prep, boards, coll))
@@ -532,6 +635,12 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     if bo.get('ok'):
         lu_rank = bo.get('by_lu') or []
         pct_rank = bo.get('by_pct') or []
+        # 旧落盘文件没有 source 字段：代码前缀兜底判定（gn_＝新浪集团板块，BK＝东财板块）
+        _src = bo.get('source')
+        if not _src:
+            _codes = [str(x.get('code') or '') for x in (lu_rank + pct_rank)]
+            _src = 'sina' if any(c.startswith('gn_') for c in _codes) else 'eastmoney'
+        _lab = '东财概念板块' if _src == 'eastmoney' else '新浪板块·东财不可达兜底，非东财口径'
         if lu_rank:
             segs = []
             for x in lu_rank[:4]:
@@ -540,13 +649,13 @@ def build_report(date_str, prep, coll, samples, verdict=None):
                     bits.append('板块%s' % fmt_pct(x['pct']))
                 bits.append('新方向·观察单外' if x.get('new_direction') else '观察单内')
                 segs.append('**%s**（%s）' % (x['name'], '，'.join(bits)))
-            L.append('**概念板块涨停家数前列（东财）：** %s。' % '；'.join(segs))
+            L.append('**概念板块涨停家数前列（%s）：** %s。' % (_lab, '；'.join(segs)))
             L.append('')
         if pct_rank:
-            L.append('**板块涨幅前列（东财）：** %s。' % '；'.join(
+            L.append('**板块涨幅前列（%s）：** %s。' % (_lab, '；'.join(
                 '%s %s%s' % (b(x['name']), fmt_pct(x['pct']),
                              '（涨停%d只）' % x['lu_cnt'] if x.get('lu_cnt') else '')
-                for x in pct_rank[:5]))
+                for x in pct_rank[:5])))
             L.append('')
         pool = bo.get('pool') or []
         if pool:
@@ -555,9 +664,16 @@ def build_report(date_str, prep, coll, samples, verdict=None):
                                     '·观察单内' if x.get('in_watch') else '·观察单外新方向')
                 for x in pool))
             L.append('')
-        L.append('板块层口径：板块涨幅取东财概念板块列表；涨停家数由「当日竞价涨停股→所属板块」反查累计，同一只票可计入多个概念板块，不做加总。')
+        L.append('板块层口径：板块扫描只认东财概念榜（来源＝%s）；涨停家数由「当日竞价涨停股→所属板块」反查累计，'
+                 '同一只票可计入多个概念板块，不做加总。%s' % (
+                     _lab, '' if _src == 'eastmoney' else '**本次为兜底源，板块名与家数不可与东财口径混用。**'))
         L.append('')
     # 第六章
+    L.append(GATE.ask('a5_重点关注', '重点关注',
+        '列出今天真正要盯的 2-3 只与放弃的，各给一句理由和触发条件',
+        evidence=dict(_ev),
+        hint='只写竞价可观测的触发条件（上跳点数/一字数/开盘第一笔）；竞价不引用百日新高池'))
+    L.append('')
     L.append('## 重点关注')
     L.append('')
     vf = (verdict or {}).get('focus') if isinstance(verdict, dict) else None
@@ -582,12 +698,16 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     if sup:
         L.append('**个股级：** %s，均需确认是否天量龙头弱转强后再定。' % '、'.join(
             '%s %s%s' % (name, '上跳%.1f点' % j if j else '', '') for _, name, j in sup[:5]))
+    cau = [(b['sector'], r['name'], r['pct']) for b in boards for r in b['stocks'] if r['judge'] == '谨慎符合预期']
+    if cau:
+        L.append('**谨慎符合预期（2-3点诱多风险区）：** %s；不加仓，等开盘第一笔向上并拉升5个点再定，极限三成。' % '、'.join(
+            '%s %s开%s' % (sec, name, fmt_pct(pct)) for sec, name, pct in cau[:5]))
     L.append('**主线内符合预期：** 见第二章「符合预期」标的；%s。' % ('无买点，休息等情绪与抢筹信号' if not buy else '按仓位执行'))
     L.append('')
     L.append('---')
     L.append('')
     L.append('*方法推演学习，不构成投资建议。*')
-    return '\n'.join(L)
+    return _finish(L)
 
 
 def eval_board_for_report(g, coll, samples, phase=''):
@@ -634,8 +754,13 @@ def analyze_board(g, coll, samples, phase=''):
         one_word = one_word_map.get(ths, False)
         is_leader = (name == leader)
         jump, jsrc = calc_jump(samples, ths, open_pct)
+        # 竞价下压：竞价窗口内最高指示价涨幅 − 最终开盘涨幅（≥3点=出货信号，一票否决）
+        drop, peak, dnote = signals.peak_drop(samples, ths, open_pct)
+        is_drop, dlabel = signals.peak_drop_flag(drop)
         judge, reason, matched = judge_stock(open_pct, jump, s.get('expectation', ''), one_word,
                                              s.get('prior_state', {}), assist_cnt=len(assist), phase=phase)
+        if is_drop:
+            reason = '%s｜%s：%s' % (reason, dlabel, dnote)
         if judge == '超预期':
             if matched:
                 super_cnt += 1
@@ -646,9 +771,11 @@ def analyze_board(g, coll, samples, phase=''):
         stock_results.append({
             'name': name, 'price': price_s, 'pct': open_pct,
             'judge': judge, 'reason': reason, 'jump': jump,
+            'peak_drop': drop, 'drop_flag': dlabel, 'peak_pct': peak,
             'one_word': one_word, 'is_leader': is_leader, 'matched': matched,
             'lbc': ps.get('连板数') or 0, 'broken': bool(ps.get('断板')),
             'tianliang': bool(ps.get('天量')),
+            'tianliang_quality': ps.get('天量评级'),
             'one_word_down': one_word_down_map.get(ths, False),
         })
     if super_cnt >= 2 and len(assist) >= 1:
@@ -675,7 +802,8 @@ def main():
     ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'))
     ap.add_argument('--no-email', action='store_true', help='只生成报告不发邮件')
     ap.add_argument('--facts-out', help='判据包输出路径')
-    ap.add_argument('--verdict-json', help='模型竞价评定 JSON')
+    ap.add_argument('--verdict-json', help='模型竞价评定 JSON（旧接口，第四章用）')
+    ap.add_argument('--verdict', help='模型判定闸门 JSON（判定请求单答案）')
     ap.add_argument('--out', help='输出路径（回测用，避免覆盖正式报告）')
     args = ap.parse_args()
     prep, coll, samples = load_inputs(args.date)
@@ -696,7 +824,13 @@ def main():
     if args.verdict_json:
         verdict = json.load(open(args.verdict_json, encoding='utf-8'))
         print('[模型评定] 已注入', os.path.basename(args.verdict_json))
+    if args.verdict:
+        pass  # 闸门在 build_report 内已按默认路径加载，这里保留手工指定入口
     report = build_report(args.date, prep, coll, samples, verdict)
+    jf, mf = GATE.save_request()
+    if jf:
+        print('[判定请求单]', mf)
+        print('[判定覆盖]', GATE.summary())
     os.makedirs(REPORT_DIR, exist_ok=True)
     fp = args.out or os.path.join(REPORT_DIR, '%s竞价结论.md' % args.date)
     open(fp, 'w', encoding='utf-8').write(report)

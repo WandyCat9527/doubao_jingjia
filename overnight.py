@@ -32,6 +32,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
+from common import model_gate
 from review_engine import CONCEPT_MERGE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -435,7 +436,13 @@ def build_facts(date_str, prep, analysis, us, anns, news):
     }
 
 
+GATE = None
+
+
 def build_report(date_str, prep, analysis, us, anns, news, prep_issue, verdict=None):
+    global GATE
+    GATE = model_gate.Gate('overnight', date_str)
+    GATE.load()
     L = []
     cd = cn_date(date_str)
     L.append('# %s竞价前隔夜消息' % cd)
@@ -499,6 +506,16 @@ def build_report(date_str, prep, analysis, us, anns, news, prep_issue, verdict=N
     else:
         L.append('**政策与行业消息**：与主线方向直接相关的隔夜消息未检出。')
         L.append('')
+
+    L.append(GATE.ask('o1_隔夜解读', '一、隔夜要点',
+        '隔夜外部变量对今日观察单是加分、减分还是无关，关键的一条是哪条',
+        evidence={'date': date_str, '美股': us,
+                  '公告': [{'stock': x.get('name'), 'sector': x.get('sector'),
+                           'title': x.get('title'), 'risk': x.get('risk')} for x in (anns or [])][:20],
+                  '消息': [{'title': x.get('title'), 'sectors': x.get('sectors')} for x in (news or [])][:20],
+                  '观察板块数': len((prep or {}).get('groups') or [])},
+        hint='只判隔夜变量对竞价的影响权重；不预测全天，不改昨日仓位结论'))
+    L.append('')
 
     # ===== 二、对今日观察单的影响与竞价重点 =====
     L.append('## 二、对今日观察单的影响与竞价重点')
@@ -618,11 +635,20 @@ def build_report(date_str, prep, analysis, us, anns, news, prep_issue, verdict=N
     if risk_sectors:
         segs.append('风险提示/监管类公告落在' + '、'.join(risk_sectors))
     dom_txt = '；'.join(segs) if segs else '与主线直接相关的国内政策消息与公告未检出'
-    L.append('**整体判断**：%s；%s。昨日结论不因隔夜消息改判，竞价仍只认天量龙头抢筹上跳弱转强，同时看竞价跌停家数能否收敛等情绪先行指标。'
-             % (ext_txt, dom_txt))
+    L.append('**脚本小结（只作对照）**：%s；%s。' % (ext_txt, dom_txt))
+    L.append('')
+    L.append(GATE.ask('o2_竞价重点', '二、对今日观察单的影响与竞价重点',
+        '把影响落到竞价动作：09:20/09:24/09:25 三个时点各看什么，哪些板块今天直接放弃',
+        evidence={'date': date_str,
+                  '观察板块': [{'板块': g.get('sector'), '个股数': len(g.get('stocks') or []),
+                             '龙头': (g.get('stocks') or [{}])[0].get('name') if g.get('stocks') else None}
+                            for g in ((prep or {}).get('groups') or [])],
+                  '公告涉及板块': ann_sectors, '风险板块': risk_sectors, '消息涉及板块': dom_sectors},
+        hint='昨日结论不因隔夜改判；只认天量龙头抢筹上跳弱转强＋一字助攻；可观测指标：竞价跌停家数、一字数、末段上跳'))
     L.append('')
     L.append('以上为方法学习记录，不构成投资建议。')
-    return '\n'.join(L)
+    text = '\n'.join(L)
+    return GATE.fill(text)
 
 
 # ============ 6. 写入预备文件 overnight_notes ============
@@ -687,6 +713,7 @@ def main():
     ap.add_argument('--no-email', action='store_true', help='只生成报告不发邮件')
     ap.add_argument('--facts-out', help='判据包输出路径（模型判定用）')
     ap.add_argument('--verdict-json', help='模型判定结果 JSON（overall/mapping/risks）')
+    ap.add_argument('--verdict', help='模型判定闸门 JSON（默认按路径自动加载）')
     args = ap.parse_args()
     date_str = args.date
     now = datetime.datetime.now()
@@ -743,6 +770,10 @@ def main():
     os.makedirs(REPORT_DIR, exist_ok=True)
     rp = os.path.join(REPORT_DIR, '%s竞价前隔夜消息.md' % cn_date(date_str))
     open(rp, 'w', encoding='utf-8').write(report)
+    jf, mf = GATE.save_request()
+    if jf:
+        print('[判定请求单]', mf)
+        print('[判定覆盖]', GATE.summary())
     print('[5] 报告已生成:', rp)
     if not args.no_email:
         try:

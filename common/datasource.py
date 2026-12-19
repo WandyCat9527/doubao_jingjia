@@ -468,6 +468,63 @@ def index_amount(date_str=None):
 _EM_TRENDS_DEAD = False
 
 
+def tx_minline(code, date_str=None):
+    """腾讯分时（备用分时源，**支持回放最近 5 个交易日**）。
+
+    `web.ifzq.gtimg.cn/appstock/app/minute/query?code=sz002045`      当日实时
+    `web.ifzq.gtimg.cn/appstock/app/day/query?code=sz002045`         最近 5 个交易日（含 date 字段）
+    每条格式：`HHMM 价 累计量(手) 累计额(元)`；均价用 累计额÷(累计量×100) 自算（成交量加权，与东财同口径）。
+    返回 [{'time':'09:30','price','avg','tot_volume','tot_amount'}]，取不到返回 None。
+    """
+    mc = to_market_code(code)
+    if not mc:
+        return None
+    mc = mc.lower()
+    if date_str:
+        url = 'https://web.ifzq.gtimg.cn/appstock/app/day/query?code=%s' % mc
+    else:
+        url = 'https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=%s' % mc
+    for _try in range(2):
+        try:
+            raw = _http_get(url, headers={'Referer': 'https://gu.qq.com/'}, retries=1, timeout=10)
+            if isinstance(raw, dict):
+                continue
+            j = json.loads(raw) or {}
+            node = (j.get('data') or {}).get(mc) or {}
+            if date_str:
+                want = date_str.replace('-', '')
+                days = node.get('data') or []
+                lines = []
+                for d in days:
+                    if str(d.get('date')) == want:
+                        lines = d.get('data') or []
+                        break
+                if not lines:
+                    return None
+            else:
+                lines = ((node.get('data') or {}).get('data')) or []
+            out = []
+            for ln in lines:
+                f = str(ln).split()
+                if len(f) < 4:
+                    continue
+                t, px, tv, ta = f[0], f[1], f[2], f[3]
+                if px in ('', '-') or len(t) < 4:
+                    continue
+                try:
+                    price = float(px); totv = float(tv); tota = float(ta)
+                except Exception:
+                    continue
+                avg = round(tota / (totv * 100), 3) if totv else None
+                out.append({'time': '%s:%s' % (t[0:2], t[2:4]), 'price': price, 'avg': avg,
+                            'tot_volume': totv, 'tot_amount': tota})
+            if out:
+                return out
+        except Exception:
+            continue
+    return None
+
+
 def sina_minline(code):
     """新浪分时（逐分钟，**原生带均价 avg_p**）——东财分时不可达时的等价替代。
 

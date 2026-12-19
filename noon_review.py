@@ -470,8 +470,8 @@ def _is_reversal(x):
 def reversal_facts(code, date_str, px=None, until=None):
     """反转股核查（分工：东财分时给振幅、低点、均价线承接）。
 
-    取数优先级：①东财分时 em_trends（口径第一优先）②新浪分时 sina_minline（**原生带官方均价 avg_p**，
-    东财不可达时等价替代，均价承接照样算得出）③新浪 30 分钟K（只给振幅与高低点，均价不冒充）。
+    取数优先级：①东财分时 em_trends（口径第一优先）②**腾讯分时 tx_minline（备用主路径，可回放最近5日）**
+    ③新浪分时 sina_minline（当日实时，原生官方均价）④新浪 30 分钟K（只给振幅与高低点，均价不冒充）。
     中午口径只取 ≤ until（默认 11:30）的分时点，避免把下午算进"上午"。
     """
     cut = until or '11:30'
@@ -482,6 +482,14 @@ def reversal_facts(code, date_str, px=None, until=None):
     if tf:
         return _trend_calc(tf, '东财分时')
 
+    # ② 腾讯分时（备用主路径：支持回放最近 5 个交易日，均价＝累计额÷(累计量×100)，与东财同口径）
+    tx = trim(ds.tx_minline(code, date_str))
+    if tx:
+        r = _trend_calc(tx, '腾讯分时（东财分时不可达，备用主路径；均价为成交量加权均价，可回放5日）')
+        if r:
+            return r
+
+    # ③ 新浪分时（当日实时，原生官方均价；只给最近交易日，需做日期校验）
     ml = trim(ds.sina_minline(code))
     if ml:
         # 新浪分时只给最近交易日，无历史回补；用当日日K收盘价做日期一致性校验，不符就明确告警
@@ -494,7 +502,12 @@ def reversal_facts(code, date_str, px=None, until=None):
                 chk = abs(last_px / day_bar['close'] - 1) * 100
         except Exception:
             chk = None
-        src = '新浪分时（东财分时本机不可达，等价替代；均价为新浪官方均价线）'
+        # 新浪分时只给最近交易日、date 参数无效：回放且校验不到日期时一律不采用（防张冠李戴）
+        today = datetime.datetime.now().strftime('%Y-%m-%d')
+        if chk is None and date_str != today:
+            return None if False else {
+                'source': '未核实', 'note': '分时源：东财不可达、腾讯超出5日窗口、新浪分时无法校验日期（非当日），不采用'}
+        src = '新浪分时（腾讯/东财均不可达；均价为新浪官方均价线）'
         note = None
         if chk is not None and chk > 0.5:
             src = '新浪分时（**日期可能错位**：末价与%s收盘差%.1f%%，非当日则只作参考）' % (date_str, chk)

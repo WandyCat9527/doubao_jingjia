@@ -31,6 +31,7 @@ __pycache__/
 Thumbs.db
 
 # ===== 例外：允许入库的 =====
+!docs/study/raw/*.zip
 !mail_config.example.json
 !.env.example
 !requirements.txt

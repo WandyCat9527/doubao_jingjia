@@ -180,6 +180,7 @@ bash run.sh close --dry-run          # 沙箱跑，产物落 data_test/，不发
 - [DEPLOY.md](DEPLOY.md) — 部署步骤、AI 一键指令、验收清单、故障排查
 - [AGENTS.md](AGENTS.md) — 给其他 AI 客户端的执行约束
 - [docs/INDEX.md](docs/INDEX.md) — 全部设计文档索引（数据源对照表、四任务分工、信号口径、池子规则、归档流程等）
+- [docs/study/README.md](docs/study/README.md) — 龙头战法原始语料（978 篇）+ 8 份研读笔记（第三方原文，仅个人学习）
 
 ## 10. License
 

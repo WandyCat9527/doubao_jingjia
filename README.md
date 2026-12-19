@@ -16,7 +16,7 @@
 | 当日 08:30 | 隔夜简报 | `data/reports/12月16日竞价前隔夜消息.md` |
 | 08:45 | 竞价预热 | 校验预备文件、探活数据源（只读）；从 09:15 前移，避免与 09:16 竞价监控抢同一个执行槽 |
 | 09:20–09:25 | 竞价三档采样 | `data/prep/auction_samples_<日期>.json` |
-| 09:25:05 | 抓终态 | `data/prep/collect_<日期>.json` |
+| 09:25:15 | 抓终态 | `data/prep/collect_<日期>.json` |
 | 09:26 | 结论报告 | `data/reports/<日期>竞价结论.md`（含首行结论：做/轻仓试/放弃） |
 
 三份报告默认走邮件推送（HTML 正文 + 纯文本备份，无附件）。
@@ -76,9 +76,9 @@ bash run.sh review        [YYYY-MM-DD]   # 复盘引擎：概念聚合 + 日K回
 bash run.sh review-report YYYY-MM-DD     # 生成文字版收盘复盘报告
 bash run.sh overnight     [YYYY-MM-DD]   # 08:30 隔夜简报：美股 / 观察单公告 / 主线政策
 bash run.sh warm          [YYYY-MM-DD]   # 08:45 预热：校验预备文件 + 数据源探活（约 4 秒，只读）
-bash run.sh watch         [YYYY-MM-DD]   # 竞价守时监控：09:20 → 09:24 → 09:24:30 → 09:25:05 → 立即出报告
+bash run.sh watch         [YYYY-MM-DD]   # 竞价守时监控：09:20 → 09:24 → 09:24:30 → 09:25:15 → 立即出报告
 bash run.sh sample 0920|0924|092430 [YYYY-MM-DD]   # 单独采某一档
-bash run.sh collect       [YYYY-MM-DD]   # 09:25:05 抓指数/开盘价/三大池
+bash run.sh collect       [YYYY-MM-DD]   # 09:25:15 抓指数/开盘价/三大池
 bash run.sh report        [YYYY-MM-DD]   # 生成竞价结论报告
 ```
 
@@ -216,7 +216,7 @@ python3 common/ths_source.py check   # 9 项自检
 
 每档取数预算 **6 秒**，超预算立即接受已有结果并记 `over_budget`，不硬等。实测无 key 时自动走腾讯，37 只全程 0.38 s；有 key 时走同花顺，37 只 0.8 s（含腾讯校验）。
 
-`collect`（09:25:05 终态）额外做一层**开盘价对账**：用同花顺 `auction/snapshot?stage=final` 的 `auction_price`（等于开盘价）逐只核对本地抓到的开盘价，结果写进 `open_check` 字段，不一致的会列出来。
+`collect`（09:25:15 终态）额外做一层**开盘价对账**：用同花顺 `auction/snapshot?stage=final` 的 `auction_price`（等于开盘价）逐只核对本地抓到的开盘价，结果写进 `open_check` 字段，不一致的会列出来。
 
 
 ---

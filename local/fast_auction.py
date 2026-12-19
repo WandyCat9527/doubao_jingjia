@@ -509,7 +509,7 @@ def main():
     index_rows = [enrich(item, True) for item in indices]
     stock_rows = [enrich(item) for item in stocks]
 
-    def filtered_pool(key, field, max_time=92505):
+    def filtered_pool(key, field, max_time=92515):
         pool = (results.get(key) or {}).get("pool") or []
         rows = []
         for item in pool:
@@ -582,10 +582,10 @@ def main():
     print("指数：" + "；".join(
         f"{r['name']} open={r['open']} pct={r['open_pct']}%" for r in index_rows
     ))
-    print(f"竞价涨停（首封<=09:25:05，涨停池+炸板池去重）：{len(auction_limit_up_all)}家")
+    print(f"竞价涨停（首封<=09:25:15，涨停池+炸板池去重）：{len(auction_limit_up_all)}家")
     for row in auction_limit_up_all:
         print(f"- {row['name']} {row['code']} boards={row['boards']} first_seal={row['first_seal']} industry={row['industry']}")
-    print(f"竞价跌停候选（跌停池last_seal<=09:25:05，需结合开盘价确认）：{len(auction_dt_candidates)}家")
+    print(f"竞价跌停候选（跌停池last_seal<=09:25:15，需结合开盘价确认）：{len(auction_dt_candidates)}家")
     for row in auction_dt_candidates:
         print(f"- {row['name']} {row['code']} last_seal={row['last_seal']} industry={row['industry']}")
     dt_at_fetch = result["limit_down_pool_at_fetch"]

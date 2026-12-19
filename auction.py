@@ -368,8 +368,8 @@ def do_collect(date_str):
     lu, lu_total, e1 = ds.em_limit_up(ymd)
     lb, lb_total, e2 = ds.em_limit_break(ymd)
     ld, ld_total, e3 = ds.em_limit_down(ymd)
-    # 竞价涨停：首次封板<=09:25:05（fbt 是 HHMMSS 整数）
-    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92505]
+    # 竞价涨停：首次封板<=09:25:15（fbt 是 HHMMSS 整数）
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92515]
     auction_ld = [x for x in ld if x.get('code')]  # 跌停池，结合开盘价判一字在报告里做
     coll = {
         'date': date_str,
@@ -475,7 +475,7 @@ def scan_offlist(prep, coll, top_n=12):
     snap = ds.all_market_snapshot()
     if isinstance(snap, dict):
         return {'scanned': 0, 'items': [], 'note': '全市场快照抓取失败: %s' % snap.get('_error')}
-    # 09:25:05 刚撮合完时，快照里可能还有大量个股 open=0（尚未回填开盘价），
+    # 09:25:15 刚撮合完时，快照里可能还有大量个股 open=0（尚未回填开盘价），
     # 这会把真正的竞价强票误杀在"高开≥5%"门槛外；缺口过大就等 3 秒重抓一次。
     blank = sum(1 for r in snap if not (r.get('open') or 0))
     if snap and blank > len(snap) * 0.05:
@@ -761,7 +761,7 @@ def do_backfill(date_str):
     lu, lu_total, e1 = ds.em_limit_up(ymd)
     lb, lb_total, e2 = ds.em_limit_break(ymd)
     ld, ld_total, e3 = ds.em_limit_down(ymd)
-    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92505]
+    auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= 92515]
     coll = {
         'date': date_str,
         'captured_at': '%s 收盘后回填' % date_str,

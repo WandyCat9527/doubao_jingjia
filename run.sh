@@ -6,7 +6,7 @@
 #   bash run.sh review-report YYYY-MM-DD   # 生成文字收盘复盘报告（十二章口径：2026-12-18 定版十四章）
 #   bash run.sh overnight [YYYY-MM-DD]     # 08:30 隔夜简报：美股/观察单公告/主线政策 -> 报告 + 写 overnight_notes
 #   bash run.sh warm    [YYYY-MM-DD]       # 09:15 竞价预热：校验预备文件、探活数据源（只读不写报告）
-#   bash run.sh watch   [YYYY-MM-DD]       # 竞价一键守时监控：09:20 第一档→09:24→09:24:30→09:25:05 collect→report
+#   bash run.sh watch   [YYYY-MM-DD]       # 竞价一键守时监控：09:20 第一档→09:24→09:24:30→09:25:15 collect→report
 #   bash run.sh sample 0920|0924|092430 [YYYY-MM-DD]  # 竞价三档采样（单独用）
 #   bash run.sh collect [YYYY-MM-DD]  # 09:25:03 抓终态
 #   bash run.sh report  [YYYY-MM-DD]  # 生成竞价结论报告

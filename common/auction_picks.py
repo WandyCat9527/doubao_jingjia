@@ -13,7 +13,12 @@
   2. 一字助攻 **1 只 → 只能标"观察"，不得称"离买点最近"**（第 1 名汽车零部件 1 只排第一，收盘 -2.95%）；
   3. 一字助攻 ≥2 只才允许排进"可看"档，且仍需满足龙头竞价可交易（未一字加速）。
 排序：一字助攻只数 → 竞价涨停家数 → 最高板 → 板块竞价涨幅。
-一字判定：first_seal ≤ 092500（竞价就封死）；同高度不计助攻（对端口径：国光电器一字3板与龙头同高度，不计）。
+一字判定（2026-12-20 用户定版，见 common/volref.py）：
+  - 必要条件：first_seal ≤ 092500（竞价就封死）；
+  - 充分条件：**09:25 撮合价 == 涨停价**（撮合价即当日开盘价，09:25—09:30 不再变动）。
+    触板但撮合价低于涨停价的记"竞价虚封"，**不计一字助攻**（学习资料 `595` 赣能 2022-07-04 就是这种）；
+  - 缺开盘价/涨停价时按 fbt 计但标 `一字待核`，不装作已核实。
+同高度不计助攻（对端口径：国光电器一字3板与龙头同高度，不计）。
 """
 import json
 import os
@@ -23,6 +28,7 @@ import sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 from common import sandbox  # noqa: E402
+from common import volref  # noqa: E402
 
 PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
 ONE_WORD_CUTOFF = 92500  # 竞价封死＝一字
@@ -49,12 +55,53 @@ def build(date_str, coll=None):
     opens = coll.get('opens') or {}
     boards = coll.get('boards') or {}
 
-    # 个股 → 竞价一字？
+    # 个股 → 竞价一字？（fbt 触板 + 09:25 撮合价落在涨停价，两条都要）
+    seal_stat = {'一字': 0, '虚封': 0, '未核实': 0}
+    _kind_cache = {}    # 同一只票只判一次、只计一次，免得被助攻/龙头反复调用把统计放大
+
+    def _kind_of(x):
+        c = _norm(x.get('code'))
+        if c in _kind_cache:
+            return _kind_cache[c]
+        op = _open_of(x.get('code'))
+        kind = volref.classify_seal(op.get('open'), _limit_of(x), op.get('matched_volume'))
+        if kind not in seal_stat:
+            kind = '未核实'
+        _kind_cache[c] = kind
+        seal_stat[kind] += 1
+        return kind
+
+    def _open_of(code):
+        """opens 的键是 thscode（300086.SZ）；池子给 6 位代码，两种写法都试。"""
+        raw = str(code or '')
+        c = _norm(raw)
+        suffix = 'SH' if c.startswith(('6', '9')) else ('SZ' if c.startswith(('0', '2', '3')) else 'BJ')
+        for k in (raw, c, '%s.%s' % (c, suffix)):
+            v = opens.get(k)
+            if v:
+                return v
+        return {}
+
+    def _limit_of(x):
+        op = _open_of(x.get('code'))
+        return op.get('limit_price') or x.get('price')
+
     def is_one_word(x):
         try:
-            return int(x.get('first_seal') or 999999) <= ONE_WORD_CUTOFF
+            if int(x.get('first_seal') or 999999) > ONE_WORD_CUTOFF:
+                return False
         except Exception:
             return False
+        return _kind_of(x) in ('一字', '未核实')   # 未核实的先计入，但在 draft 里标出来
+
+    def is_broken_seal(x):
+        """竞价触板但 09:25 撮合价没到涨停价 -> 虚封。"""
+        try:
+            if int(x.get('first_seal') or 999999) > ONE_WORD_CUTOFF:
+                return False
+        except Exception:
+            return False
+        return _kind_of(x) == '虚封'
 
     # 板块候选池：涨停家数榜 ∪ 梯队池（只认东财概念板块，scan_boards 已过滤噪声）
     cand = []
@@ -126,6 +173,15 @@ def build(date_str, coll=None):
     out.sort(key=lambda x: (-x['one_word_assist'], -x['limit_up_cnt'], -x['max_lbc'],
                             -(x['sector_pct'] or -99)))
     picks = [x for x in out if x['tier'] in ('candidate', 'watch')][:3]
+    # 竞价虚封名单：触板但 09:25 撮合价没落在涨停价，按口径不算一字，不进助攻
+    broken = []
+    for x in lu:
+        if is_broken_seal(x):
+            op = _open_of(x.get('code'))
+            broken.append({'name': x.get('name'), 'code': _norm(x.get('code')),
+                           'open': op.get('open'), 'limit_price': _limit_of(x),
+                           'gap_pct': op.get('virtual_gap_pct'),
+                           'lbc': x.get('lbc')})
     return {
         'ok': True,
         'date': date_str,
@@ -135,6 +191,9 @@ def build(date_str, coll=None):
                 '排序＝助攻只数→竞价涨停家数→最高板→板块涨幅',
         'note': '本文件是候选草稿。模型定稿后写 auction_picks_%s.json（同结构、可改排序与理由），'
                 '收盘复盘第十二章读定稿版结账；draft 不被报告直接引用。' % date_str,
+        'one_word_rule': '一字=09:25撮合价==涨停价（fbt≤092500 只是触板）；撮合价低于涨停价记虚封，不计助攻',
+        'seal_stat': {'一字': seal_stat['一字'], '虚封': seal_stat['虚封'], '未核实': seal_stat['未核实']},
+        'seal_broken': broken,
         'picks': picks,
         'blocked': [x for x in out if x['tier'] == 'blocked'][:5],
     }

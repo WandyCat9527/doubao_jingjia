@@ -420,6 +420,7 @@ def build_facts(date_str, prep, coll, samples):
                        '天量评级': (r.get('tianliang_quality') or None)}
                       for r in (b.get('stocks') or [])],
         })
+    _opens = coll.get('opens') or {}
     stages = {}
     for name, v in ((samples or {}).get('stages') or {}).items():
         stages[name] = {
@@ -435,7 +436,12 @@ def build_facts(date_str, prep, coll, samples):
                                              if d.get('unmatched_volume') is not None else None),
                         'matched_amount_yuan': d.get('matched_amount'),
                         'volume_ratio': d.get('volume_ratio'),
-                        'source': d.get('source')} for c, d in (v.get('data') or {}).items()],
+                        # 竞价昨量比例＝竞价匹配量÷前一日全天量（倍数），与"量比"不同源，只并列不互套阈值
+                        'prev_vol_ratio': (_opens.get(c) or {}).get('prev_vol_ratio'),
+                        'prev_vol_band': (_opens.get(c) or {}).get('prev_vol_band'),
+                        'open_is_limit': (_opens.get(c) or {}).get('open_is_limit'),
+                        'source': d.get('source')}
+                       for c, d in (v.get('data') or {}).items()],
         }
     return {
         'date': date_str,
@@ -443,8 +449,19 @@ def build_facts(date_str, prep, coll, samples):
         '取数时刻': coll.get('timeline') or {},
         '指数开盘': coll.get('indices'),
         '三档采样': stages,
+        '一字口径': {
+            '规则': '一字＝09:25撮合价==涨停价（撮合价即开盘价，09:25—09:30不再变动）；'
+                    'fbt≤092515 只算触板，撮合价低于涨停价记"竞价虚封"，不计一字助攻',
+            '拆分': (coll.get('auction_seal_split') or {}).get('counts'),
+            '一字股': [x.get('name') for x in ((coll.get('auction_seal_split') or {}).get('one_word') or [])],
+            '虚封股': [{'name': x.get('name'), 'open': x.get('open'), 'limit': x.get('limit_price'),
+                        'gap_pct': x.get('gap_pct')}
+                       for x in ((coll.get('auction_seal_split') or {}).get('broken') or [])],
+        },
         '情绪家数': {
             '竞价涨停': coll.get('auction_limit_up_total'),
+            '竞价一字(撮合价口径)': ((coll.get('auction_seal_split') or {}).get('counts') or {}).get('一字'),
+            '竞价虚封(触板未封死)': ((coll.get('auction_seal_split') or {}).get('counts') or {}).get('虚封'),
             '竞价涨停(含盘中)': coll.get('limit_up_total'),
             '炸板': coll.get('limit_break_total'),
             '跌停': coll.get('limit_down_total'),

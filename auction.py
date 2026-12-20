@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
 from common import ths_source as ths
+from common import volref
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREP_DIR = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
@@ -379,7 +380,7 @@ def do_collect(date_str):
             v['_src'] = '未核实（新浪缺数，指数不跨源顶替）'
 
     # 同花顺终态快照：补前收（新浪 403/限频时不能没有基准）并给开盘价兜底
-    h_prev_map, h_open_fb = {}, {}
+    h_prev_map, h_open_fb, h_vol_map = {}, {}, {}
     if ths.has_key():
         final_snap = ths.auction_snapshot(codes, stage='final') or {}
         for code_ in codes:
@@ -390,6 +391,9 @@ def do_collect(date_str):
             op_fb = v.get('auction_price') or v.get('open_price')
             if op_fb:
                 h_open_fb[code_] = float(op_fb)
+            _mv = to_shares(v.get('auction_volume'), '同花顺')
+            if _mv:
+                h_vol_map[code_] = _mv      # 09:25 终态竞价匹配量，已归一为「股」
     provisional = False
     if h_open_fb:
         for code_ in codes:
@@ -447,6 +451,8 @@ def do_collect(date_str):
                 open_check['mismatch'].append({
                     'name': names[code_], 'ths': h_open, 'src': w_src, 'price': w_val})
 
+    _annotate_opens(open_out, date_str, h_vol_map)
+
     # 对照表（2026-12-19）：开盘价主源同花顺、新浪逐只回退，**大面积回退要标注**
     _fb = (open_check.get('by_src') or {}).get('新浪', 0)
     _tt = max(open_check.get('checked') or 0, 1)
@@ -461,6 +467,7 @@ def do_collect(date_str):
     timeline['总耗时_ms'] = round((time.perf_counter() - t0) * 1000)
     # 竞价涨停：首次封板<=09:25:15（fbt 是 HHMMSS 整数，东财竞价封死统一记 092500）
     auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= SEAL_CUTOFF]
+    seal_split = _seal_split(open_out, auction_lu)
     auction_ld = [x for x in ld if x.get('code')]  # 跌停池，结合开盘价判一字在报告里做
     coll = {
         'date': date_str,
@@ -470,6 +477,13 @@ def do_collect(date_str):
         'open_check': open_check,
         'auction_limit_up': auction_lu,
         'auction_limit_up_total': len(auction_lu),
+        'auction_seal_split': {
+            'counts': {k: len(v) for k, v in seal_split.items()},
+            'one_word': seal_split['一字'],
+            'broken': seal_split['虚封'],
+            'unknown': seal_split['未核实'],
+            '_rule': '一字=开盘价(09:25撮合价)==涨停价；fbt≤092515 只算触板，撮合价低于涨停价记虚封',
+        },
         'limit_up_total': lu_total,
         'limit_break_total': lb_total,
         'limit_down_total': ld_total,
@@ -574,6 +588,68 @@ def do_scan(date_str):
             for x in (bd.get('top') or [])[:4]))
     else:
         print('  板块扫描未成: %s' % (bd.get('note') or '未核实'))
+
+
+def _annotate_opens(open_out, date_str, vol_map=None):
+    """给开盘价补涨停价 / 一字标记 / 竞价昨量比例（2026-12-20 用户定版，见 common/volref.py）。
+
+    09:25 撮合价就是开盘价，09:25—09:30 价格不再变化，所以这里直接用开盘价比涨停价；
+    fbt 落在竞价档只说明"触过板"，撮合价低于涨停价的由 `_seal_split` 单列"竞价虚封"。
+    `prev_vol_ratio` = 竞价匹配量(股) ÷ 前一交易日全天量(股)，倍数，与"量比"并列不互套阈值。
+    """
+    vol_map = vol_map or {}
+    for code_, v in open_out.items():
+        if not isinstance(v, dict) or v.get('open') is None:
+            continue
+        prev = v.get('prev_close')
+        lp = _limit_pct_for(code_, v.get('name'))
+        lim = volref.limit_price(prev, lp)
+        v['limit_pct'] = lp
+        v['limit_price'] = lim
+        v['open_is_limit'] = volref.one_word(v.get('open'), lim)
+        if v['open_is_limit'] is False:
+            v['virtual_gap_pct'] = volref.virtual_gap_pct(v.get('open'), lim, prev)
+        mv = vol_map.get(code_)
+        if mv:
+            v['matched_volume'] = mv
+            pv, pvd = volref.prev_day_volume_shares(code_, before=date_str)
+            if pv:
+                v['prev_volume'] = pv
+                v['prev_volume_date'] = pvd
+                _r = volref.prev_vol_ratio(mv, pv)
+                v['prev_vol_ratio'] = _r
+                v['prev_vol_band'] = volref.ratio_band(_r)
+
+
+def _seal_split(open_out, auction_lu):
+    """把 fbt 口径的"竞价涨停"用 09:25 撮合价再切一刀：一字 / 虚封 / 未核实。
+
+    池子里的 price 是涨停价（东财 p/1000），个股行情缺开盘价时用它兜底，不跨源估算。
+    """
+    split = {'一字': [], '虚封': [], '未核实': []}
+    for x in auction_lu:
+        c = str(x.get('code') or '')
+        # open_out 的键是 thscode（600xxx.SH），池子给的是 6 位代码，两种都试一遍
+        op = open_out.get(c) or open_out.get(ds.to_thscode(c)) or {}
+        lim = op.get('limit_price') or x.get('price')
+        kind = volref.classify_seal(op.get('open'), lim, op.get('matched_volume'))
+        rec = {'name': x.get('name'), 'code': c, 'lbc': x.get('lbc'),
+               'open': op.get('open'), 'open_pct': op.get('open_pct'),
+               'limit_price': lim, 'first_seal': x.get('first_seal'),
+               'matched_volume': op.get('matched_volume')}
+        if kind == '虚封':
+            rec['gap_pct'] = volref.virtual_gap_pct(op.get('open'), lim, op.get('prev_close'))
+            rec['note'] = ('竞价触板 %.2f → 09:25 撮合 %.2f，差 %s 个点，按撮合价口径不算一字'
+                           % (lim, op.get('open'), rec.get('gap_pct')))
+            split['虚封'].append(rec)
+        elif kind == '一字':
+            rec['prev_vol_ratio'] = op.get('prev_vol_ratio')
+            rec['prev_vol_band'] = op.get('prev_vol_band')
+            split['一字'].append(rec)
+        else:
+            rec['note'] = '缺开盘价或涨停价，未核实'
+            split['未核实'].append(rec)
+    return split
 
 
 def _limit_pct_for(code, name):
@@ -919,6 +995,9 @@ def do_backfill(date_str):
     lb, lb_total, e2 = ds.em_limit_break(ymd)
     ld, ld_total, e3 = ds.em_limit_down(ymd)
     auction_lu = [x for x in lu if (x.get('first_seal') or 999999) <= SEAL_CUTOFF]
+    # 回填没有实时竞价匹配量，昨量比例一律未核实；一字/虚封照 09:25 撮合价（日K开盘价）判
+    _annotate_opens(open_out, date_str, {})
+    seal_split = _seal_split(open_out, auction_lu)
     coll = {
         'date': date_str,
         'captured_at': '%s 收盘后回填' % date_str,
@@ -926,6 +1005,13 @@ def do_backfill(date_str):
         'opens': open_out,
         'auction_limit_up': auction_lu,
         'auction_limit_up_total': len(auction_lu),
+        'auction_seal_split': {
+            'counts': {k: len(v) for k, v in seal_split.items()},
+            'one_word': seal_split['一字'],
+            'broken': seal_split['虚封'],
+            'unknown': seal_split['未核实'],
+            '_rule': '一字=开盘价(09:25撮合价)==涨停价；fbt≤092515 只算触板，撮合价低于涨停价记虚封',
+        },
         'limit_up_total': lu_total,
         'limit_break_total': lb_total,
         'limit_down_total': ld_total,

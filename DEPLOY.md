@@ -125,7 +125,7 @@ bash scripts/install_cron.sh --apply    # 备份现有 crontab 后写入
 
 ## 三、验收清单
 
-逐条勾，全部通过才算部署完成：
+逐条勾，全部通过才算部署完成（**最快的路：`bash scripts/verify_install.sh`，末尾出现「== 验收通过」即 1–4 项全过**）：
 
 - [ ] `python3 --version` ≥ 3.9
 - [ ] `bash scripts/check_env.sh` 无 ERROR
@@ -138,6 +138,61 @@ bash scripts/install_cron.sh --apply    # 备份现有 crontab 后写入
 - [ ] 邮件测试：只发给自己的小测试一次（真实报告先别群发）
 - [ ] crontab `crontab -l` 里 5 条时间与顺序正确，且 `watch` 未与面板重复
 - [ ] 网盘（若启用）：单文件试传成功，再传一次完整 zip，`file_list` 里 size 与本地一致
+
+### 三·补 验收通过的输出长什么样（照这个逐字比对，不要"感觉跑通了"）
+
+一条命令跑完三项并给结论：
+
+```bash
+bash scripts/verify_install.sh      # 末尾出现「== 验收通过」才算部署完成
+```
+
+也可以分开跑，期望输出如下（**下面是 2026-12-20 在干净目录实测的原样输出，不是示意**）：
+
+**1）`bash scripts/check_env.sh`** — 只看末尾，必须是：
+
+```
+== 7. 定版基线是否已还原进 data/（新机器最容易漏的一步）
+  [OK]   仓库里有定版基线：_起点数据/prep_20261218
+  [OK]   12-18 基线已在 data/prep（分析/判定都在位）
+  [OK]   百日新高池 data/new_high_pool.json 在位
+== 自检通过（无 ERROR）
+```
+
+`[WARN]` 允许出现且不影响部署：无 rclone、无 `.env`（同花顺 Key 空）、`mail_config.json` 仍是占位符、
+休市日历 `holidays` 为空。**出现任何 `[ERR]` 都算没通过**，末尾会是「自检发现 N 项 ERROR，先修再上线」。
+
+**2）`python3 -m pytest tests/ -q`** — 结论行形如：
+
+```
+18 passed in 1.03s
+```
+
+用例数会随开发增长（只增不减），**判定标准是 `failed` 必须为 0**；出现 `1 failed` 就停下查，不要继续往下部署。
+
+**3）`bash scripts/smoke_test.sh`** — 四个数字必须完全对得上：
+
+```
+判定点 17，已填 17，缺 0
+[章数] 14
+  md5=7efd5aa840ebd5e8ab2f2170b4363a8e  bytes=66009
+  [OK] 与基线报告完全一致
+  [OK] data/reports 与跑之前完全一致
+
+== 冒烟通过。
+```
+
+| 比对项 | 期望值 | 不匹配说明什么 |
+|---|---|---|
+| 判定点 | `17，已填 17，缺 0` | 判定文件没还原或被改过 → 重跑 `restore_baseline.sh` |
+| 章数 | `14` | 报告模板/判定缺失 |
+| md5 | `7efd5aa840ebd5e8ab2f2170b4363a8e` | 取数、判定或模板有变动 → 先 `diff` 再上线，别当成"差不多" |
+| bytes | `66009` | 同上（md5 对上了 bytes 必然对得上，这条是给人看的） |
+
+> 若 md5 不符但判定点/章数都对，多半是**取数口径被动过**（数据源回退、单位换算、时间窗），
+> 这时不要重新生成基线，而是查 `docs/开发记录与验证.md` 最近改动，或问维护者。
+
+**贴给维护者时可以说**：三项命令的完整输出。**不要贴**：`mail_config.json`、`.env` 的任何内容（含授权码、Key）。
 
 ---
 

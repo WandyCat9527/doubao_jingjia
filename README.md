@@ -48,7 +48,8 @@ cd doubao_jingjia
 
 bash scripts/setup.sh                          # 建目录、生成 .env、跑基础测试
 bash scripts/restore_baseline.sh               # 还原 2026-12-18 基线（新机器第一次必跑）
-bash scripts/smoke_test.sh                     # 验收：重出 14 章报告，与基线逐字节一致
+bash scripts/verify_install.sh                 # 一键验收（自检+测试+冒烟，末尾给 通过/未通过）
+bash scripts/smoke_test.sh                     # 单跑冒烟：重出 14 章报告，与基线逐字节一致
 cp mail_config.example.json mail_config.json   # 填 SMTP（授权码，不是登录密码）
 vi mail_config.json
 ```
@@ -114,7 +115,7 @@ hidden_files/
   baidu_archive.py     网盘归档（打包 / 上传 / 短链转直链）
   面板提示词-收盘归档.txt  手机面板定时任务的提示词原文
 data_template/         模板（休市日历等），setup 时复制进 data/
-scripts/               部署与运维（setup / check_env / restore_baseline / smoke_test / install_cron）
+scripts/               部署与运维（setup / check_env / restore_baseline / verify_install / smoke_test / install_cron）
 tests/                 单元测试（pytest，非运行时依赖）
 _起点数据/
   20261218/            对端起点数据包（只读，口径对齐基准）
@@ -122,7 +123,8 @@ _起点数据/
 local/                 早期"本机版"独立包（保留参考，非主线，无需部署）
 ```
 
-部署后第一次务必先 `bash scripts/restore_baseline.sh` 把基线还原进 `data/`，再 `bash scripts/smoke_test.sh` 验收。
+部署后第一次务必先 `bash scripts/restore_baseline.sh` 把基线还原进 `data/`，再 `bash scripts/verify_install.sh` 验收
+（等价于 check_env + pytest + smoke_test 三项，末尾直接给「== 验收通过」）。
 
 ---
 

@@ -61,6 +61,27 @@ if command -v rclone >/dev/null; then
   ok "rclone 已装：$(rclone listremotes 2>/dev/null | tr '\n' ' ')"
 else warn "无 rclone：close 结尾的网盘归档会自动跳过，不影响复盘"; fi
 
+echo "== 7. 定版基线是否已还原进 data/（新机器最容易漏的一步）"
+BASE_PREP="_起点数据/prep_20261218"
+if [ -d "$BASE_PREP" ]; then
+  ok "仓库里有定版基线：$BASE_PREP"
+  MISS=""
+  for f in review_analysis_2026-12-18.json verdict_review_2026-12-18.json; do
+    [ -f "data/prep/$f" ] || MISS="$MISS $f"
+  done
+  if [ -n "$MISS" ]; then
+    err "基线未还原，data/prep 缺：$MISS"
+    echo "         → 跑：bash scripts/restore_baseline.sh"
+    echo "           不还原就开跑，会从接口重抓出一份与验收基线不一致的分析（不报错，只是数字变了）"
+  else
+    ok "12-18 基线已在 data/prep（分析/判定都在位）"
+  fi
+  [ -f data/new_high_pool.json ] && ok "百日新高池 data/new_high_pool.json 在位" \
+    || warn "缺 data/new_high_pool.json（收盘第八章会写未核实；可跑 restore_baseline.sh 还原）"
+else
+  warn "仓库里没有 _起点数据/prep_20261218（若这是精简分发，请向维护者索取基线包）"
+fi
+
 echo
 if [ "$FAIL" = "0" ]; then echo "== 自检通过（无 ERROR）"; else echo "== 自检发现 $FAIL 项 ERROR，先修再上线"; fi
 exit $([ "$FAIL" = "0" ] && echo 0 || echo 1)

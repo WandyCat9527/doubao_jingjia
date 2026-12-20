@@ -13,6 +13,7 @@
 输入 review_engine.py 生成的 review_analysis_<date>.json。
 """
 from common import sandbox
+from common import baseline_guard
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
 
@@ -1562,7 +1563,13 @@ def main():
     args = ap.parse_args()
     fp = os.path.join(ANALYSIS_DIR, 'review_analysis_%s.json' % args.date)
     if not os.path.exists(fp):
-        print('[错误] 未找到分析结果，请先运行 review_engine.py --date %s' % args.date)
+        print('[错误] 未找到分析结果：%s' % fp)
+        # 新机器最常见的原因不是"忘了跑引擎"，而是"没还原基线"，这时提示跑引擎反而会把人带偏
+        ok, msg = baseline_guard.check(args.date)
+        if not ok:
+            print(msg)
+        else:
+            print('请先运行：python3 review_engine.py --date %s' % args.date)
         sys.exit(1)
     ana = json.load(open(fp, encoding='utf-8'))
     facts = build_facts(args.date, ana)

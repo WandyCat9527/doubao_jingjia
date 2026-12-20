@@ -13,6 +13,10 @@
 - **不擅自 `git push`** 到用户的远程仓库；不新建公开仓库；不改仓库可见性。
 - **不擅自安装/修改 crontab**：先 `bash scripts/install_cron.sh` 打印计划，用户确认后才 `--apply`。
 - **不擅自发外部邮件、不上传网盘、不建分享链接**：属外部写操作，先说明来源/目标/文件名/冲突策略，取得确认再执行。
+- **新机器先还原基线再跑**：`bash scripts/restore_baseline.sh`（`setup.sh` 已自动跑一次，幂等）。
+  定版基线日（如 2026-12-18）缺 `data/prep` 时，`common/baseline_guard.py` 会挡下 `run.sh review/close`
+  并退出码 3——**不要绕过它去用接口重抓**，那会写出一份与验收基线不一致的数据（不报错，只是 md5 变了）。
+  确实要重抓才用 `--force-rebuild` / `JINGJIA_ALLOW_REBUILD=1`。
 
 ## 2. 数据与判定的分工（最容易做错的地方）
 

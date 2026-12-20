@@ -16,7 +16,7 @@
 > 1. 先检查 `python3 --version`（≥3.9）与网络连通性，再执行 `bash scripts/setup.sh`；
 > 2. 按 `mail_config.example.json` 生成 `mail_config.json`，**只填占位符，不要向我索要或输出任何真实密码/授权码**，我要自己填；
 > 3. 执行 `bash scripts/check_env.sh` 与 `python3 -m pytest tests/ -q`，把结果贴给我；
-> 4. 执行 `bash scripts/restore_baseline.sh` 还原 12-18 基线，再 `bash scripts/smoke_test.sh`，确认「判定点 17/17、章数 14、md5 与基线一致」三条全过；
+> 4. 执行 `bash scripts/restore_baseline.sh` 还原 12-18 基线（`setup.sh` 已自动跑过一次，再跑是幂等的），再 `bash scripts/smoke_test.sh`，确认「判定点 17/17、章数 14、md5 与基线一致」三条全过；
 > 5. **不要直接装 crontab**：先 `bash scripts/install_cron.sh`（默认只打印将写入的 5 条），我确认后再加 `--apply`；
 > 6. 最后明确告诉我：哪些验证通过、哪些必须我人工配置（邮箱授权码、可选同花顺 Key、网盘归档）、哪些功能没有真实数据跑不了。
 
@@ -40,7 +40,27 @@ cd doubao_jingjia
 bash scripts/setup.sh
 ```
 
-`setup.sh` 会做：校验 Python 版本 → 创建 `data/{prep,reports,cache}`、`logs/` → 从 `.env.example` 生成 `.env`（不存在时）→ 检查交易日历文件 → 跑 `pytest`（装了 pytest 才跑）→ 打印后续步骤。**它不会装 crontab，也不会改你的邮箱配置。**
+`setup.sh` 会做：校验 Python 版本 → 创建 `data/{prep,reports,cache}`、`logs/` → 从 `.env.example` 生成 `.env`（不存在时）→ 检查交易日历文件 → **自动跑一次 `restore_baseline.sh` 把 12-18 定版基线还原进 `data/`（幂等，已存在的跳过）** → 跑 `pytest`（装了 pytest 才跑）→ 打印后续步骤。**它不会装 crontab，也不会改你的邮箱配置，更不会碰任何真实密钥。**
+
+### 2.5 为什么必须有"基线还原"这一步（不做会怎样）
+
+仓库里 `data/` 是不入库的（数据和日志每天都在长），但**定版验收基线专门放在 `_起点数据/prep_20261218/`（1.8 MB，已入库）**，
+所以 clone 下来就有，只需要一条命令还原：
+
+```bash
+bash scripts/restore_baseline.sh      # 幂等：data/ 里已有的文件一律跳过，要覆盖才加 --force
+```
+
+**不还原直接跑会怎样（2026-12-20 实测过，不是推测）：**
+
+- `check_env.sh` 会报 **1 项 ERROR**（第 7 节：基线未还原），并直接给出上面这条命令；
+- 硬跑 `bash run.sh review 2026-12-18` 或 `run.sh close 2026-12-18`，会被**基线闸门**挡下（退出码 3），
+  打印"该日是定版基线日，但 data/prep 缺文件"与还原命令；
+- 也就是说：**不会出现"静默跑出一份看着正常、其实数字全变了"的报告**。这正是加闸门的原因——
+  旧版本没有这道闸时，`review_engine.py` 会用当天接口重抓 12-18，写出一份与验收基线不同的分析，
+  不报错，只是 md5 从此对不上。
+
+确实需要从接口重抓这一天（例如核对接口是否漂移），显式加 `--force-rebuild` 或 `JINGJIA_ALLOW_REBUILD=1`。
 
 ### 3. 配置邮件（唯一必须人工做的一步）
 

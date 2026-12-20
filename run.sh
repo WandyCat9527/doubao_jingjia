@@ -17,6 +17,13 @@
 set -e
 cd "$(dirname "$0")"
 _date_now() { date '+%Y-%m-%d %H:%M:%S'; }
+_baseline_gate() {  # $1=日期；返回 0=可以跑，3=该日有定版基线但 data/ 里没有
+  set +e
+  python3 -c "import sys;from common import baseline_guard as b;ok,msg=b.check(sys.argv[1]);print(msg if not ok else '',end='');sys.exit(0 if ok else 3)" "$1"
+  _b=$?
+  set -e
+  return $_b
+}
 _gate() {  # $1=日期 $2=pre|post；返回 0=跑，3=非交易日跳过
   set +e
   if [ "$2" = "post" ]; then python3 -m common.close_guard "$1" --post; else python3 -m common.close_guard "$1"; fi
@@ -51,6 +58,7 @@ case "$ACTION" in
     fi
     echo "[close] $(_date_now) 开始 日期=$_d 附加参数=${_extra[*]:-无}"
     if [ "$_sandbox" = "0" ] && ! _gate "$_d" post; then echo "[close] $(_date_now) 非交易日，跳过"; exit 0; fi
+    if ! _baseline_gate "$_d"; then exit 3; fi
     python3 review_engine.py --date "$_d" "${_extra[@]}"
     echo "[close] $(_date_now) 引擎完成，出报告"
     python3 review_report.py --date "$_d" "${_extra[@]}"
@@ -66,10 +74,13 @@ case "$ACTION" in
     echo "[close] $(_date_now) 全部完成"
     ;;
   review|review2)
-    python3 review_engine.py --date "${2:-$(date +%F)}"
+    _rd="${2:-$(date +%F)}"
+    if ! _baseline_gate "$_rd"; then exit 3; fi
+    python3 review_engine.py --date "$_rd"
     ;;
   review-report)
-    python3 review_report.py --date "${2:-$(date +%F)}"
+    _rd="${2:-$(date +%F)}"
+    python3 review_report.py --date "$_rd"
     ;;
   overnight)
     # 08:25 隔夜消息：周末/休市日跳过（早盘拿不到当日日K，只按周末+休市日历判）

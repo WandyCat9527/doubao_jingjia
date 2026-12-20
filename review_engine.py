@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
 from common import ths_cross as cx
 from common import signals
+from common import baseline_guard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, 'config.json')
@@ -747,9 +748,17 @@ def dynamic_concepts(coll, limit=8):
 def main():
     ap = argparse.ArgumentParser(description='收盘复盘引擎（文档规格）')
     ap.add_argument('--date', default=datetime.date.today().strftime('%Y-%m-%d'), help='复盘交易日')
+    ap.add_argument('--force-rebuild', action='store_true',
+                    help='该日是仓库定版基线日时，仍要重新从接口抓（会与定版基线不一致）')
     args = ap.parse_args()
     date_str = args.date
     print('[复盘引擎] 复盘日', date_str)
+
+    # 基线闸门：定版基线日缺 data/prep 时不许直接重抓，否则会静默冲掉验收基线
+    ok, msg = baseline_guard.check(date_str, allow_rebuild=args.force_rebuild)
+    if not ok:
+        print(msg)
+        sys.exit(3)
 
     coll = collect(date_str)
     if coll['errors']:

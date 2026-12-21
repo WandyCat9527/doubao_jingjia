@@ -46,7 +46,12 @@ def collect(date_str):
     for name in ('%s收盘复盘.md' % label, '%s中午复盘.md' % label):
         p = os.path.join(HERE, 'data', 'reports', name)
         if os.path.exists(p):
-            items.append((p, name))
+            items.append((p, 'reports/' + name))
+    # 盘前那份：08:25 隔夜简报。文件名带的是「竞价日」（下一交易日），不是生成日，
+    # 所以按 mtime 落在当天来收——2026-12-21 查出的漏收就是这一类：以前一份都没进过包。
+    for p in sorted(glob.glob(os.path.join(HERE, 'data', 'reports', '*竞价前隔夜消息.md'))):
+        if datetime.date.fromtimestamp(os.path.getmtime(p)).strftime('%Y-%m-%d') == date_str:
+            items.append((p, 'reports/' + os.path.basename(p)))
     # 当日竞价/判定/取数落到 prep 的文件
     for pat in ('*_%s.json' % date_str, '*_%s.md' % date_str, '*_%s.txt' % date_str):
         for p in sorted(glob.glob(os.path.join(HERE, 'data', 'prep', pat))):
@@ -66,14 +71,22 @@ def collect(date_str):
     # 当日的竞价结论报告（命名是 <下一交易日>竞价结论.md）
     for p in sorted(glob.glob(os.path.join(HERE, 'data', 'reports', '*竞价结论.md'))):
         if datetime.date.fromtimestamp(os.path.getmtime(p)).strftime('%Y-%m-%d') == date_str:
-            items.append((p, os.path.basename(p)))
+            items.append((p, 'reports/' + os.path.basename(p)))
     # 盘中观察（10:30 / 14:00 / 手动）的 text 与邮件 html
     for p in sorted(glob.glob(os.path.join(HERE, 'data', 'reports', '%s-intraday-observation-*' % date_str))):
-        items.append((p, os.path.basename(p)))
+        items.append((p, 'reports/' + os.path.basename(p)))
     # 池子主文件（每日覆盖，归档当日版本）
     p = os.path.join(HERE, 'data', 'new_high_pool.json')
     if os.path.exists(p):
         items.append((p, 'new_high_pool.json'))
+    seen = set()
+    uniq = []
+    for src, rel in items:
+        if rel in seen:
+            continue
+        seen.add(rel)
+        uniq.append((src, rel))
+    items = uniq
     # 当日日志片段
     for p in sorted(glob.glob(os.path.join(HERE, 'logs', '*.log'))):
         if datetime.date.fromtimestamp(os.path.getmtime(p)).strftime('%Y-%m-%d') == date_str:

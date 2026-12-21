@@ -215,17 +215,32 @@ def main():
         return 0
 
     if a.mark_zip:
+        # 只标记「压缩包里真的有的」文件：包内路径以 MANIFEST 为准，别把没打进去的也标成已备案
+        zp = os.path.join(PREP, a.mark_zip.split('/')[-1])
+        inside = None
+        if os.path.exists(zp):
+            import zipfile
+            try:
+                with zipfile.ZipFile(zp) as _z:
+                    inside = set(_z.namelist())
+            except Exception:
+                inside = None
         rc = load_receipt(a.date)
         up = rc.setdefault('uploaded', {})
         n = 0
+        skipped = 0
         for f in pending(a.date):
+            if inside is not None and f['remote'] not in inside:
+                skipped += 1          # 不在包里 → 保持待备案，下次还会列出来
+                continue
             up[f['remote']] = {'at': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                                'covered_by': a.mark_zip, 'local': f['local'],
                                'size': os.path.getsize(f['local']),
                                'mtime': int(os.path.getmtime(f['local']))}
             n += 1
         save_receipt(a.date, rc)
-        print('[回执] %d 个文件标记为由 %s 覆盖' % (n, a.mark_zip))
+        print('[回执] %d 个文件标记为由 %s 覆盖%s' % (
+            n, a.mark_zip, ('；%d 个不在包内仍待备案' % skipped) if skipped else ''))
         return 0
 
     tasks = None if a.task == 'all' else [a.task]

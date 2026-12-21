@@ -88,3 +88,26 @@ def test_mark_zip_covers_all_pending(tmp_path, monkeypatch):
     assert an.pending(D) == []
     saved = json.load(open(an._receipt_path(D), encoding='utf-8'))
     assert saved['uploaded']['reports/%s竞价结论.md' % D]['covered_by'].endswith('.zip')
+
+
+def test_zip_collect_includes_overnight_and_reports_prefix(tmp_path, monkeypatch):
+    """整包清单必须收「盘前那份」隔夜简报，并且报告类统一放 reports/ 下。
+
+    2026-12-21 的漏收就是这里：collect 只认「收盘/中午复盘 + prep + 竞价结论」，
+    `*竞价前隔夜消息.md` 不在名单，一份都没进过包。
+    """
+    import datetime
+    import importlib
+    hb = importlib.import_module('hidden_files.baidu_archive')
+    monkeypatch.setattr(hb, 'HERE', str(tmp_path))
+    reps = tmp_path / 'data' / 'reports'
+    reps.mkdir(parents=True)
+    today = datetime.date.today()
+    md = '%d月%d日' % (today.month, today.day)
+    for n in ('%s竞价前隔夜消息.md' % md, '%s中午复盘.md' % md, '%s竞价结论.md' % today.strftime('%Y-%m-%d')):
+        (reps / n).write_text('x', encoding='utf-8')
+    rels = [rel for _, rel in hb.collect(today.strftime('%Y-%m-%d'))]
+    assert 'reports/%s竞价前隔夜消息.md' % md in rels
+    assert 'reports/%s中午复盘.md' % md in rels
+    assert 'reports/%s竞价结论.md' % today.strftime('%Y-%m-%d') in rels
+    assert len(rels) == len(set(rels)), '清单不该有重复项'

@@ -130,7 +130,7 @@ hidden_files/
   面板提示词-收盘归档.txt  手机面板定时任务的提示词原文
 data_template/         模板（休市日历等），setup 时复制进 data/
 scripts/               部署与运维（setup / check_env / restore_baseline / verify_install / smoke_test / install_cron）
-bash scripts/install_cron.sh --apply --failover   # 只装"兜底"五条（App 定时为主时用，当天已有产出就跳过）
+bash scripts/install_cron.sh --apply --failover   # 只装"兜底"七条（App 定时为主时用，当天已有产出就跳过）
 tests/                 单元测试（pytest，非运行时依赖）
 _起点数据/
   20261218/            对端起点数据包（只读，口径对齐基准）

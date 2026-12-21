@@ -251,8 +251,11 @@ def main():
         return 0
     print('[备案] %s → 网盘 %s' % (a.date, remote_dir(a.date)))
     if not todo:
-        have = sum(len(collect(t, a.date, label=a.label if t == 'intraday' else None))
-                   for t in (tasks or TASKS))
+        have = 0
+        for t in (tasks or TASKS):
+            for _p, _r in collect(t, a.date, label=a.label if t == 'intraday' else None):
+                if (not a.lean) or _lean_keep(_r):
+                    have += 1
         if have == 0:
             print('       该任务今日还没有产物（先跑任务，再来备案）')
         else:

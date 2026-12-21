@@ -845,7 +845,7 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     # 四、昨日观察单核对
     L.append('四、昨日观察单核对')
     # 盘中观察 10:30 快照：只引用、不补跑（缺就写未采集）
-    _intra_lines, _intra_ev = _iref.lines(date_str, ('1030',), cn='10:30盘中观察')
+    _intra_lines, _intra_ev = _iref.lines(date_str, ('noon', '1030'), cn='午盘盘中观察')
     for _l in _intra_lines:
         L.append(_l)
     watch_facts = []
@@ -876,7 +876,7 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
                                               '上午高低、换手）；评价由模型给，脚本不预设超预期',
                       '观察单事实': watch_facts[:40],
                       '竞价结论': auction_head,
-                      '10:30盘中观察': _intra_ev.get('10:30盘中观察') or '未采集'},
+                      '午盘盘中观察': _intra_ev.get('午盘盘中观察') or '未采集'},
             hint='评价要落到"相对竞价期望"上；触板未封与封住要分开说；未核实就写未核实'))
     L.append('')
 

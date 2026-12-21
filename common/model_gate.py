@@ -37,12 +37,14 @@ PENDING_TMPL = '**待模型判定**（请求单：`%s`）'
 
 
 class Gate(object):
-    def __init__(self, task, date_str, prep_dir=None):
+    def __init__(self, task, date_str, prep_dir=None, suffix=''):
         if task not in TASKS:
             raise ValueError('未知任务：%s' % task)
         self.task = task
         self.date = date_str
         self.prep_dir = prep_dir or PREP_DIR
+        # suffix：同一天要跑多份判定时区分（盘中观察 1030 / 1400 / noon / manual-1325 各一份 verdict）
+        self.suffix = str(suffix or '')
         self.items = []          # [{key, chapter, question, evidence, hint}]
         self.judgments = {}      # 模型判定
         self.source = None       # verdict 文件路径
@@ -57,9 +59,15 @@ class Gate(object):
                                'evidence': evidence, 'hint': hint})
         return '〔判定:%s〕' % key
 
+    # ---------- 路径 ----------
+    def _stem(self, kind, ext):
+        """verdict_intraday_2026-12-21_noon.json / judge_request_intraday_2026-12-21_noon.md"""
+        tail = ('_' + self.suffix) if self.suffix else ''
+        return os.path.join(self.prep_dir, '%s_%s_%s%s.%s' % (kind, self.task, self.date, tail, ext))
+
     # ---------- 载入模型判定 ----------
     def load(self, path=None):
-        fp = path or os.path.join(self.prep_dir, 'verdict_%s_%s.json' % (self.task, self.date))
+        fp = path or self._stem('verdict', 'json')
         if not os.path.exists(fp):
             return False
         try:
@@ -80,7 +88,7 @@ class Gate(object):
 
     def fill(self, text):
         import re
-        req_fp = os.path.join(self.prep_dir, 'judge_request_%s_%s.md' % (self.task, self.date))
+        req_fp = self._stem('judge_request', 'md')
         missing = []
 
         def _rep(m):
@@ -105,12 +113,12 @@ class Gate(object):
         if not self.items:
             return None, None
         os.makedirs(self.prep_dir, exist_ok=True)
-        jf = os.path.join(self.prep_dir, 'judge_request_%s_%s.json' % (self.task, self.date))
-        mf = os.path.join(self.prep_dir, 'judge_request_%s_%s.md' % (self.task, self.date))
+        jf = self._stem('judge_request', 'json')
+        mf = self._stem('judge_request', 'md')
         payload = {
             'task': self.task, 'task_cn': TASKS[self.task], 'date': self.date,
             'how_to': {
-                '填法': '把每个 key 的判定写成 Markdown 片段，存成 verdict_%s_%s.json' % (self.task, self.date),
+                '填法': '把每个 key 的判定写成 Markdown 片段，存成 %s' % os.path.basename(self._stem('verdict', 'json')),
                 '格式': '{"task":"%s","date":"%s","judgments":{"key":"Markdown 判定"}}' % (self.task, self.date),
                 '纪律': '只写判定，不重复抄数据；数据缺失就写未核实并说明原因；不得编造数字',
                 '已填项': 'fill 时按 key 替换，缺项显示"待模型判定"',
@@ -120,8 +128,8 @@ class Gate(object):
         json.dump(payload, open(jf, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 
         L = ['# %s 判定请求单（%s）' % (TASKS[self.task], self.date), '',
-             '> 数据由脚本采集，判定由大模型给出。逐项按 key 写判定，存到 `verdict_%s_%s.json`。'
-             % (self.task, self.date), '',
+             '> 数据由脚本采集，判定由大模型给出。逐项按 key 写判定，存到 `%s`。'
+             % os.path.basename(self._stem('verdict', 'json')), '',
              '> 纪律：只写判定，不抄数据；缺数据写"未核实"并说明原因；不编造数字；'
              '判定不改变脚本算出的过/拦与仓位映射。', '', '---', '']
         for it in self.items:

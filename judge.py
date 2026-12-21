@@ -3,10 +3,12 @@
 
 用法：
   python3 judge.py request <task> <date>   # 只看请求单：有哪些判定点、待判定几项
-  python3 judge.py check   <task> <date>   # 校验 verdict 覆盖了哪些 key、缺哪些
-  python3 judge.py render  <task> <date>   # 用现有 verdict 重出报告（不发邮件）
+  python3 judge.py check   <task> <date> [label]   # 校验 verdict 覆盖了哪些 key、缺哪些
+  python3 judge.py render  <task> <date> [label]   # 用现有 verdict 重出报告（不发邮件）
 
-task ∈ review|auction|noon|overnight
+task ∈ review|auction|noon|overnight|intraday
+label：同一天多份判定时区分，例如盘中观察 1030 / 1400 / noon / manual-1325
+       （对应的请求单与 verdict 文件名会带 _<label> 后缀）
 """
 from common import sandbox
 
@@ -27,8 +29,9 @@ EXTRA = {'noon': ['--replay'], 'overnight': [], 'review': [], 'auction': [],
          'intraday': ['--stage', '1030']}
 
 
-def load(task, date_str, kind='judge_request'):
-    fp = os.path.join(PREP, '%s_%s_%s.json' % (kind, task, date_str))
+def load(task, date_str, kind='judge_request', label=''):
+    tail = ('_' + label) if label else ''
+    fp = os.path.join(PREP, '%s_%s_%s%s.json' % (kind, task, date_str, tail))
     if not os.path.exists(fp):
         return fp, None
     return fp, json.load(open(fp, encoding='utf-8'))
@@ -39,11 +42,12 @@ def main():
         print(__doc__)
         sys.exit(1)
     cmd, task, date_str = sys.argv[1], sys.argv[2], sys.argv[3]
+    label = sys.argv[4] if len(sys.argv) > 4 else ''
     if task not in TASKS:
         print('未知 task：%s' % task)
         sys.exit(1)
     if cmd == 'request':
-        fp, d = load(task, date_str)
+        fp, d = load(task, date_str, label=label)
         if not d:
             print('请求单不存在：%s\n  先跑：python3 %s --date %s --no-email' % (fp, SCRIPTS[task], date_str))
             sys.exit(1)
@@ -54,8 +58,8 @@ def main():
         print('\n请求单 Markdown（给模型读）：%s'
               % os.path.join(PREP, 'judge_request_%s_%s.md' % (task, date_str)))
     elif cmd == 'check':
-        _, req = load(task, date_str)
-        vfp, ver = load(task, date_str, 'verdict')
+        _, req = load(task, date_str, label=label)
+        vfp, ver = load(task, date_str, 'verdict', label=label)
         if not req:
             print('缺请求单，先跑脚本')
             sys.exit(1)
@@ -70,6 +74,8 @@ def main():
     elif cmd == 'render':
         cmdline = [sys.executable, os.path.join(HERE, SCRIPTS[task]), '--date', date_str,
                    '--no-email'] + EXTRA.get(task, [])
+        if label:
+            cmdline += ['--label', label] if task == 'intraday' else []
         print('执行：%s' % ' '.join(cmdline))
         sys.exit(subprocess.call(cmdline, cwd=HERE))
     else:

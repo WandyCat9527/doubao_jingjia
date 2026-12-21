@@ -117,9 +117,13 @@ case "$ACTION" in
     ;;
   noon)
     # 11:38 午间复盘：周末/休市日跳过；中午日K只有半天，仍按周末+休市日历判
+    # 顺序：先跑一次盘中观察（档=noon，不单独发信，只落快照供第四章引用）→ 再出午间复盘
     _nd="${2:-$(date +%F)}"
     if ! _gate "$_nd" pre; then echo "[noon] $(_date_now) 非交易日，跳过"; exit 0; fi
     echo "[noon] $(_date_now) 开始 日期=$_nd"
+    echo "[noon] 前置盘中观察（档=noon，不发信）..."
+    python3 intraday.py --date "$_nd" --stage manual --label noon --no-email || \
+      echo "[noon] 盘中观察前置失败：午间复盘照跑，第四章会写「未采集」，不补跑"
     python3 noon_review.py --date "$_nd" ${3:-}
     echo "[noon] $(_date_now) 完成"
     ;;

@@ -20,16 +20,36 @@ RELEASE = '2026-12-21'
 _KEYS = (('i2_承接排序', '承接排序'), ('i12_排序修正', '排序修正'), ('i14_后续重点', '后续重点'))
 
 
-def _verdict(date_str):
-    fp = os.path.join(PREP, 'verdict_intraday_%s.json' % date_str)
-    if not os.path.exists(fp):
+def _verdict(date_str, label=None):
+    """判定文件：优先 `verdict_intraday_<date>_<label>.json`。
+
+    退回无后缀老文件时**必须核对文件里的 label 字段**——同一天多档快照时，
+    拿别的档的判定顶上会把"10:30 的结论"写成 13:25 的，宁可不认。
+    """
+    fp = None
+    if label:
+        p1 = os.path.join(PREP, 'verdict_intraday_%s_%s.json' % (date_str, label))
+        if os.path.exists(p1):
+            fp = p1
+    d = None
+    if fp is None:
+        p0 = os.path.join(PREP, 'verdict_intraday_%s.json' % date_str)
+        if os.path.exists(p0):
+            try:
+                _d = json.load(open(p0, encoding='utf-8'))
+            except Exception:
+                _d = None
+            if _d is not None and (not label or not _d.get('label') or _d.get('label') == label):
+                fp, d = p0, _d
+    if fp is None:
         return {}
-    try:
-        d = json.load(open(fp, encoding='utf-8'))
-    except Exception:
-        return {}
+    if d is None:
+        try:
+            d = json.load(open(fp, encoding='utf-8'))
+        except Exception:
+            return {}
     out = {}
-    for k in ('verdicts', 'items', 'answers'):
+    for k in ('judgments', 'verdicts', 'items', 'answers'):
         v = d.get(k)
         if isinstance(v, dict):
             for kk, vv in v.items():
@@ -40,13 +60,25 @@ def _verdict(date_str):
     return out
 
 
+def _hh(label):
+    """档位 → 显示用时间：1030→10:30、1400→14:00、manual-1325→13:25、noon→午盘。"""
+    import re as _re
+    lb = str(label or '')
+    if _re.fullmatch(r'\d{4}', lb):
+        return '%s:%s' % (lb[:2], lb[2:])
+    m = _re.search(r'(\d{2})(\d{2})$', lb)
+    if m:
+        return '%s:%s' % (m.group(1), m.group(2))
+    return '午盘' if lb.startswith('noon') else lb
+
+
 def snapshot(date_str, label):
     """单个档位的快照摘要；没有快照返回 None。"""
     base = os.path.join(REPORTS, '%s-intraday-observation-%s' % (date_str, label))
     files = [p for p in (base + '-text.md', base + '-raw.md') if os.path.exists(p)]
     if not files:
         return None
-    v = _verdict(date_str)
+    v = _verdict(date_str, label)
     parts = []
     for k, cn in _KEYS:
         t = v.get(k)
@@ -61,7 +93,7 @@ def lines(date_str, labels=_LABELS, cn=None):
     out, ev = [], {}
     for lb in labels:
         s = snapshot(date_str, lb)
-        hh = '%s:%s' % (lb[:2], lb[2:])
+        hh = _hh(lb)
         if not s:
             continue
         out.append('- %s 盘中观察（快照档 %s）：%s' % (hh, lb, s['line']))

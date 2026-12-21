@@ -234,7 +234,7 @@ def screen_forms(date_str, groups, quotes, ml_bars, pools, now):
 
 def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
           pools, boards, ml_map, repairs, au_text, forms=None):
-    g = model_gate.Gate('intraday', date_str)
+    g = model_gate.Gate('intraday', date_str, suffix=label)
     L = []
     now = _now()
     snap = now.strftime('%H:%M')
@@ -486,7 +486,7 @@ def main():
             print('[盘中观察] 找不到原始稿 %s：必须先跑一次取数（不加 --render-only）' % raw_fp)
             sys.exit(2)
         raw = open(raw_fp, encoding='utf-8').read()
-        g = model_gate.Gate('intraday', date_str)
+        g = model_gate.Gate('intraday', date_str, suffix=label)
         g.load()
         text = g.fill(raw)
         fp_md = os.path.join(REPORTS, base0 + '-text.md')

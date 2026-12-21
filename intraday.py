@@ -280,6 +280,9 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
     now = _now()
     snap = now.strftime('%H:%M')
     concept_sm = concept_summary(date_str, groups, pools)
+    if date_str < '2026-12-21':        # 闸门：概念口径生效日之前不出块（保定版口径）
+        concept_sm = {'口径': '概念（未启用）', '概念聚合': [], '名单外涨停（概念补标）': [],
+                      '概念板块度量': {}, '池子': {}}
     # ---------- 头部
     _stage_cn = {'1030': '10:30 定时', '1400': '14:00 定时'}.get(stage, '手动')
     L.append('# %s月%s日盘中观察（%s，快照 %s）' % (int(date_str[5:7]), int(date_str[8:10]), _stage_cn, snap))

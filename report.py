@@ -494,6 +494,8 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     _cb_boundary = {}
     try:
         import concept_boards as _cb
+        if date_str < _cb.CONCEPT_RELEASE:      # 闸门：生效日之前不核概念边界
+            raise StopIteration
         _assist_map = {}
         for _b in boards:
             _assist_map[_b.get('sector')] = [x[0] if isinstance(x, (list, tuple)) else str(x)
@@ -503,6 +505,8 @@ def build_report(date_str, prep, coll, samples, verdict=None):
         _n_same = sum(v.get('同源') or 0 for v in _cb_boundary.values())
         _n_diff = sum(v.get('不同源') or 0 for v in _cb_boundary.values())
         print('[概念边界] 助攻同源 %d 只、不同源 %d 只' % (_n_same, _n_diff))
+    except StopIteration:
+        pass
     except Exception as _e:
         print('[概念边界] 核对失败（不阻塞）：%s' % _e)
     checks, buy, total_assist = four_checks(coll, boards, prep, samples)

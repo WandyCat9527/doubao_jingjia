@@ -801,6 +801,8 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     concept_ev = {}
     try:
         import concept_boards as _cb
+        if date_str < _cb.CONCEPT_RELEASE:      # 闸门：生效日之前不出概念块（保定版口径）
+            raise StopIteration
         _items = [{'code': ds.to_market_code(x.get('code') or '')[2:] or (x.get('code') or ''),
                    'name': x.get('name'), 'lbc': x.get('lbc')} for x in (coll.get('lu') or [])]
         _watch = set()
@@ -823,6 +825,8 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
             concept_ev = {'概念标签口径': _top,
                           '观察单外补概念': (_sm.get('名单外涨停（概念补标）') or [])[:8],
                           '口径': _sm.get('口径')}
+    except StopIteration:
+        pass
     except Exception as _e:
         print('[概念口径] 午盘聚合失败（不阻塞）：%s' % _e)
     L.append('')

@@ -44,6 +44,7 @@ PREP = os.path.join(ROOT, 'data', 'prep')
 CACHE_FILE = os.path.join(CACHE, 'concept_map.json')
 CACHE_TTL_DAYS = 3          # 概念标签变化很慢，三天内复用
 BATCH = 40                  # 数据中心 in(...) 单次查询的代码数上限
+CONCEPT_RELEASE = '2026-12-21'   # 概念口径生效日：之前的日期一律不出概念块（保 12-18 定版 md5）
 CACHE_V = 3                 # 清洗规则变了就加一版，旧缓存里的 concepts 自动重算（boards 不用重抓）
 DC_REPORT = 'RPT_F10_CORETHEME_BOARDTYPE'
 

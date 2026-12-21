@@ -140,7 +140,19 @@ def save_receipt(date_str, rc):
     json.dump(rc, open(_receipt_path(date_str), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 
 
-def pending(date_str, tasks=None, label=None, receipt=None):
+def _lean_keep(rel):
+    """精简口径：逐任务即时备案只传「人要看的 + 判定」，大块取数/请求单交给收盘整包。"""
+    base = os.path.basename(rel)
+    if rel.startswith('reports/'):
+        return True
+    if base.startswith('verdict_'):
+        return True
+    if base.endswith('.md') and not base.startswith('judge_request_'):
+        return True          # 例如 new_high_pool.md
+    return False
+
+
+def pending(date_str, tasks=None, label=None, receipt=None, lean=False):
     """还没备案（或本地文件已变）的清单。"""
     rc = receipt if receipt is not None else load_receipt(date_str)
     up = rc.get('uploaded') or {}
@@ -152,6 +164,8 @@ def pending(date_str, tasks=None, label=None, receipt=None):
                     rec.get('mtime') == int(os.path.getmtime(p)))
             covered = bool(rec.get('covered_by')) and rec.get('size') is None
             if same or covered:
+                continue
+            if lean and not _lean_keep(rel):
                 continue
             out.append({'task': t, 'local': p, 'remote': rel,
                         'dir': '%s/%s' % (remote_dir(date_str), os.path.dirname(rel)),
@@ -187,6 +201,8 @@ def main():
     ap.add_argument('--mark', help='把某个 remote 标记为已备案')
     ap.add_argument('--unmark', help='撤回某个 remote 的已备案标记')
     ap.add_argument('--mark-zip', help='整包已上传：把当前所有待备案项标记为「已由该压缩包覆盖」，不逐件重传')
+    ap.add_argument('--lean', action='store_true',
+                    help='精简口径：只列 reports/ 与 verdict_*（大块 prep 交给收盘整包）')
     a = ap.parse_args()
 
     if a.mark:
@@ -213,7 +229,7 @@ def main():
         return 0
 
     tasks = None if a.task == 'all' else [a.task]
-    todo = pending(a.date, tasks, label=a.label)
+    todo = pending(a.date, tasks, label=a.label, lean=a.lean)
     if a.json:
         print(json.dumps({'date': a.date, 'remote_dir': remote_dir(a.date),
                           'count': len(todo), 'files': todo}, ensure_ascii=False, indent=1))

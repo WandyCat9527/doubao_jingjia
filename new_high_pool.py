@@ -370,9 +370,18 @@ def update_pool(date_str, init=False, workers=20, rebuild=False, verbose=True):
 
 
 def theme_dist(stocks, top=12):
-    """题材分布：只统计题材型概念（黑名单统一在 common/board_rule.py 维护）。"""
-    from common import board_rule as brd
-    return brd.theme_counter([(s.get('concepts') or '').split(',') for s in stocks], top=top)
+    """题材分布：用清洗后的 concepts_theme（common/concept_filter 统一口径），一只股可多属。
+
+    2026-12-21 修：原来取 concepts 全量标签再过 board_rule.is_theme，那份黑名单不含
+    趋势股/小盘股/百日新高/HS300_/回购计划，报告里"已剔指数成分/交易机制类标签"与事实不符。
+    """
+    cnt = {}
+    for s in stocks:
+        tags = [t for t in (s.get('concepts_theme') or '').split(',') if t and t != '未核实']
+        for t in dict.fromkeys(tags):
+            cnt[t] = cnt.get(t, 0) + 1
+    items = sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))
+    return items[:top] if top else items
 
 
 def save_history(data, kicked, suspended):
@@ -504,7 +513,7 @@ def render_email_html(data, kicked=None):
                       '<td style="%s">%s</td>' % (tdc, esc(s.get('entry_date')))]
             rows.append('<tr>' + ''.join(cells) + '</tr>')
     kicked = kicked or []
-    kick_line = ('<p style="color:#c0392b">今日踢出（回撤&gt;10%）：%s</p>'
+    kick_line = ('<p style="color:#c0392b">今日踢出（回撤&gt;10%%）：%s</p>'
                  % '、'.join('%s%s' % (esc(s['name']), esc(s['code'])) for s in kicked)) if kicked else ''
     return ('<div style="font-family:sans-serif;font-size:13px;line-height:1.6;color:#222">'
             '<p><b>百日新高池 %s</b>：共 <b>%d</b> 只，今日新增 <b>%d</b> 只，今日踢出 <b>%d</b> 只。</p>'

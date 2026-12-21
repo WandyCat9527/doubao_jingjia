@@ -121,9 +121,58 @@ def _inline_html(text, bold_terms=None):
     return t
 
 
+_TABLE_SEP_RE = re.compile(r'^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$')
+
+
+def _split_row(s):
+    s = s.strip()
+    if s.startswith('|'):
+        s = s[1:]
+    if s.endswith('|'):
+        s = s[:-1]
+    return [c.strip() for c in s.split('|')]
+
+
+def _table_to_html(rows, bold_terms=None):
+    """Markdown 表格行 -> HTML table（带边框、表头灰底）。"""
+    head = rows[0]
+    body = rows[2:]
+    th = ''.join('<th style="border:1px solid #ddd;background:#f5f6f8;padding:6px 8px;'
+                 'text-align:left;font-size:13px;">%s</th>' % _inline_html(c, bold_terms) for c in head)
+    trs = []
+    for r in body:
+        tds = ''.join('<td style="border:1px solid #ddd;padding:6px 8px;font-size:13px;'
+                      'vertical-align:top;">%s</td>' % _inline_html(c, bold_terms) for c in r)
+        trs.append('<tr>%s</tr>' % tds)
+    return ('<table style="border-collapse:collapse;width:100%%;margin:6px 0 14px 0;">'
+            '<thead><tr>%s</tr></thead><tbody>%s</tbody></table>' % (th, ''.join(trs)))
+
+
 def md_to_html(md, bold_terms=None, title=None):
-    """Markdown 报告 -> 邮件 HTML 正文（正文内容、无附件、自动加粗指定词）。"""
-    lines = (md or '').splitlines()
+    """Markdown 报告 -> 邮件 HTML 正文（正文内容、无附件、自动加粗指定词）。
+
+    2026-12-21 修：原来不认 Markdown 表格，概念聚合表被当成一行竖线文本塞进段落，
+    邮件里看到的是一串 `人工智能 | 30 | 1 | 29 | ...`，等于没渲染。现在表格转真 <table>。
+    """
+    raw_lines = (md or '').splitlines()
+    lines = []
+    tables = {}
+    i = 0
+    while i < len(raw_lines):
+        s = raw_lines[i].strip()
+        if s.startswith('|') and i + 1 < len(raw_lines) and _TABLE_SEP_RE.match(raw_lines[i + 1].strip()):
+            rows = []
+            j = i
+            while j < len(raw_lines) and raw_lines[j].strip().startswith('|'):
+                rows.append(_split_row(raw_lines[j]))
+                j += 1
+            key = '\x00TABLE%d\x00' % len(tables)
+            tables[key] = _table_to_html(rows, bold_terms)
+            lines.append(key)
+            i = j
+            continue
+        lines.append(raw_lines[i])
+        i += 1
     out = []
     para = []
 
@@ -138,6 +187,10 @@ def md_to_html(md, bold_terms=None, title=None):
         s = line.strip()
         if not s:
             flush()
+            continue
+        if s in tables:
+            flush()
+            out.append(tables[s])
             continue
         if re.match(r'^-{3,}$', s):
             flush()

@@ -26,7 +26,8 @@
 import json
 import os
 
-TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘', 'overnight': '隔夜简报'}
+TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘',
+         'overnight': '隔夜简报', 'intraday': '盘中观察'}
 
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 from common import sandbox

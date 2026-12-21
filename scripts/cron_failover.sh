@@ -22,6 +22,8 @@ case "$TASK" in
   noon)      F="data/reports/${MM}月${DD}日中午复盘.md" ;;
   newhigh)   F="data/new_high_pool.json" ;;
   close)     F="data/reports/${MM}月${DD}日收盘复盘.md" ;;
+  intraday1030) F="data/reports/${D}-intraday-observation-1030-text.md" ;;
+  intraday1400) F="data/reports/${D}-intraday-observation-1400-text.md" ;;
   *) echo "[failover] 未知任务：$TASK"; exit 2 ;;
 esac
 
@@ -41,6 +43,8 @@ fi
 
 echo "[failover $(date '+%F %T')] $TASK 今天还没有产出（$F 不存在或不是今天的），补跑。"
 case "$TASK" in
-  watch) exec bash run.sh watch ;;
-  *)     exec bash run.sh "$TASK" ;;
+  watch)        exec bash run.sh watch ;;
+  intraday1030) exec bash run.sh intraday 1030 ;;
+  intraday1400) exec bash run.sh intraday 1400 ;;
+  *)            exec bash run.sh "$TASK" ;;
 esac

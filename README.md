@@ -8,13 +8,15 @@
 
 ---
 
-## 1. 每天跑什么（五条定时）
+## 1. 每天跑什么（七条定时）
 
 | 时间 | 命令 | 任务 | 产出 |
 |---|---|---|---|
 | 08:25 | `bash run.sh overnight` | 隔夜消息 | `data/reports/<M月D日>竞价前隔夜消息.md` |
 | 09:18 | `bash run.sh watch` | 竞价全链路（内部自带预热） | 三档采样 → 09:25:15 抓终态 → 竞价结论 md |
+| 10:30 | `bash run.sh intraday 1030` | 盘中观察（第一档） | `data/reports/<date>-intraday-observation-1030-text.md` |
 | 11:38 | `bash run.sh noon` | 午间复盘 | `data/reports/<M月D日>中午复盘.md` + noon 状态 |
+| 14:00 | `bash run.sh intraday 1400` | 盘中观察（第二档） | `data/reports/<date>-intraday-observation-1400-text.md` |
 | 15:33 | `bash run.sh newhigh` | 百日新高池 | `data/new_high_pool.json` + 当日快照 |
 | 17:43 | `bash run.sh close` | 收盘复盘（14 章） | 收盘复盘 md + 次日预备文件 + 网盘归档 |
 
@@ -84,7 +86,8 @@ vi mail_config.json
 ## 4. 目录结构
 
 ```
-run.sh                 一键入口（close/overnight/watch/noon/newhigh/... 见 run.sh 头部注释）
+run.sh                 一键入口（close/overnight/watch/noon/newhigh/intraday/... 见 run.sh 头部注释）
+intraday.py            盘中观察（10:30/14:00/手动）：攒证据、15 个判定点、只发本人
 config.json            规则配置（无个股名单）
 auction.py             竞价采样、抓终态、板块扫描
 auction_watch.py       竞价守时监控（watch 的调度壳）

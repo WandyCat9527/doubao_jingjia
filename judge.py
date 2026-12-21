@@ -19,10 +19,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREP = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
-TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘', 'overnight': '隔夜简报'}
+TASKS = {'review': '收盘复盘', 'auction': '竞价结论', 'noon': '中午复盘',
+         'overnight': '隔夜简报', 'intraday': '盘中观察'}
 SCRIPTS = {'review': 'review_report.py', 'auction': 'report.py',
-           'noon': 'noon_review.py', 'overnight': 'overnight.py'}
-EXTRA = {'noon': ['--replay'], 'overnight': [], 'review': [], 'auction': []}
+           'noon': 'noon_review.py', 'overnight': 'overnight.py', 'intraday': 'intraday.py'}
+EXTRA = {'noon': ['--replay'], 'overnight': [], 'review': [], 'auction': [],
+         'intraday': ['--stage', '1030']}
 
 
 def load(task, date_str, kind='judge_request'):

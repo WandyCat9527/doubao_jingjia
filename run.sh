@@ -1,6 +1,7 @@
 #!/bin/bash
 # A股竞价系统 一键运行入口
 # 用法：
+#   bash run.sh intraday 1030|1400|manual [选项]  # 盘中观察（攒证据不定买点；--render-only 按判定重出）
 #   bash run.sh close  [YYYY-MM-DD]        # 17:43 收盘复盘一键：引擎取数 → 出十四章报告并发邮件（定时用这条）
 #   bash run.sh review [YYYY-MM-DD]        # 复盘引擎（文档规格）：生成分析结果 + 实时预备文件（推荐）
 #   bash run.sh review2 [YYYY-MM-DD]       # 同 review，保留别名兼容
@@ -107,6 +108,12 @@ case "$ACTION" in
     ;;
   report)
     python3 report.py --date "${2:-$(date +%F)}" "${@:3}"
+    ;;
+  intraday)
+    # 盘中观察：bash run.sh intraday 1030|1400|manual [--no-email] [--render-only]
+    _st="${2:-manual}"
+    shift 2 2>/dev/null || shift
+    python3 intraday.py --date "${_st_date:-$(date +%F)}" --stage "$_st" "$@"
     ;;
   noon)
     # 11:38 午间复盘：周末/休市日跳过；中午日K只有半天，仍按周末+休市日历判

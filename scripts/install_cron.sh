@@ -25,6 +25,8 @@ cat > "$TMP" <<EOT
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 45 8 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh overnight >> logs/cron_failover_overnight.log 2>&1
+5 11 * * 1-5   cd $ROOT && bash scripts/cron_failover.sh intraday1030 >> logs/cron_failover_intraday.log 2>&1
+35 14 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh intraday1400 >> logs/cron_failover_intraday.log 2>&1
 30 9 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh watch     >> logs/cron_failover_watch.log 2>&1
 55 11 * * 1-5 cd $ROOT && bash scripts/cron_failover.sh noon      >> logs/cron_failover_noon.log 2>&1
 50 15 * * 1-5 cd $ROOT && bash scripts/cron_failover.sh newhigh   >> logs/cron_failover_newhigh.log 2>&1
@@ -37,6 +39,8 @@ cat > "$TMP" <<EOT
 SHELL=/bin/bash
 PATH=/usr/local/bin:/usr/bin:/bin
 25 8 * * 1-5  cd $ROOT && bash run.sh overnight >> logs/cron_overnight.log 2>&1
+30 10 * * 1-5 cd $ROOT && bash run.sh intraday 1030 >> logs/cron_intraday.log 2>&1
+0 14 * * 1-5  cd $ROOT && bash run.sh intraday 1400 >> logs/cron_intraday.log 2>&1
 38 11 * * 1-5 cd $ROOT && bash run.sh noon >> logs/cron_noon.log 2>&1
 33 15 * * 1-5 cd $ROOT && bash run.sh newhigh >> logs/cron_newhigh.log 2>&1
 43 17 * * 1-5 cd $ROOT && bash run.sh close >> logs/cron_close.log 2>&1

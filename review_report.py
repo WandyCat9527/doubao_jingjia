@@ -956,7 +956,9 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
             _zt_con = {}
             try:
                 from common import datasource as _ds
-                _cache_fp = os.path.join(os.path.dirname(ANALYSIS_DIR), 'cache', 'concepts_%s.json' % date_str)
+                # 概念缓存是跨运行共享的参考数据（不随 dry-run 沙箱重定向），
+                # 否则沙箱里缓存缺失会实时拉今日概念，污染 12-18 定版复现。
+                _cache_fp = os.path.join(HERE, 'data', 'cache', 'concepts_%s.json' % date_str)
                 if os.path.exists(_cache_fp):
                     _zt_con = json.load(open(_cache_fp, encoding='utf-8'))
                 else:

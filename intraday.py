@@ -611,8 +611,8 @@ def main():
     html = mailer.md_to_html(text, title='%s盘中观察' % label)
     fp_html = os.path.join(REPORTS, base + '-email.html')
     open(fp_html, 'w', encoding='utf-8').write(html)
-    if '<table' in html.lower():
-        print('[警告] html 里出现 table 标签，违反格式硬要求')
+    # 2026-12-21 起：概念聚合表允许渲染成 <table>（md_to_html 已支持），旧的
+    # "html 不许出现 table" 硬要求作废，不再告警。
 
     _send_or_mark(args, text, html, date_str, label, base, already_written=True)
 

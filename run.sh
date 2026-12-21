@@ -65,7 +65,11 @@ case "$ACTION" in
     echo "[close] $(_date_now) 前置盘中观察（档=close，不发信）..."
     python3 intraday.py --date "$_d" --stage manual --label close --no-email "${_extra[@]}" || \
       echo "[close] 盘中观察前置失败：收盘复盘照跑，第十一章 close 档会写「未采集」，不补跑"
-    python3 review_engine.py --date "$_d" "${_extra[@]}"
+    # 引擎只认 --date / --force-rebuild；--no-email 是报告段参数，不能透传给引擎，
+    # 否则 review_engine.py 报 unrecognized arguments: --no-email。
+    _eng_extra=()
+    for _a in "${_extra[@]}"; do [ "$_a" = "--no-email" ] || _eng_extra+=("$_a"); done
+    python3 review_engine.py --date "$_d" "${_eng_extra[@]}"
     echo "[close] $(_date_now) 引擎完成，出报告"
     python3 review_report.py --date "$_d" "${_extra[@]}"
     echo "[close] $(_date_now) 报告完成"

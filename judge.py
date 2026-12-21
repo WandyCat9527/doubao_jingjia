@@ -72,10 +72,14 @@ def main():
         if ver is None:
             print('verdict 文件不存在：%s' % vfp)
     elif cmd == 'render':
+        if task == 'intraday':
+            # 盘中观察的"按判定重出"会发邮件，必须带快照档位，不能在这里代跑免得双发
+            _st = label if label in ('1030', '1400') else 'manual'
+            print('盘中观察请直接跑：bash run.sh intraday %s --render-only%s'
+                  % (_st, (' --label ' + label) if label and label not in ('1030', '1400') else ''))
+            sys.exit(2)
         cmdline = [sys.executable, os.path.join(HERE, SCRIPTS[task]), '--date', date_str,
                    '--no-email'] + EXTRA.get(task, [])
-        if label:
-            cmdline += ['--label', label] if task == 'intraday' else []
         print('执行：%s' % ' '.join(cmdline))
         sys.exit(subprocess.call(cmdline, cwd=HERE))
     else:

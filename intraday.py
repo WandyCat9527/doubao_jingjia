@@ -464,10 +464,18 @@ def main():
     ap.add_argument('--force', action='store_true', help='已有发送标记也强制再发（默认防重）')
     ap.add_argument('--render-only', action='store_true',
                     help='不重新取数：用已存的 raw 稿＋当前 verdict 重出并发送（模型判定后走这条）')
+    ap.add_argument('--label', default='',
+                    help='手动档指定标签（如 manual-1325）：两遍执行必须带同一个 label，'
+                         '否则 --render-only 找不回第一遍的 raw 稿')
     args = ap.parse_args()
     date_str = args.date
     now = _now()
-    label = args.stage if args.stage != 'manual' else 'manual-%s' % now.strftime('%H%M')
+    if args.label:
+        label = args.label
+    elif args.stage != 'manual':
+        label = args.stage
+    else:
+        label = 'manual-%s' % now.strftime('%H%M')
 
     print('[盘中观察] %s 开始 日期=%s 档=%s' % (now.strftime('%F %T'), date_str, label))
 

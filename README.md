@@ -120,7 +120,8 @@ common/
   auction_picks.py     竞价备选候选（draft，模型定稿）
   close_guard.py       交易日闸门
   sandbox.py           测试数据隔离（--dry-run/--test → data_test/）
-  mailer.py            邮件（HTML + 纯文本，无附件）
+  mailer.py            邮件（HTML + 纯文本，无附件；表格转 <table>、股票名自动加粗）
+  stock_names.py       全市场股票名称字典（读 data/cache/em_industry_map_*.json，供邮件加粗）
 data/                  运行数据（不入库）
   prep/                取数、判定、竞价备选、次日预备文件
   reports/             对外报告 md

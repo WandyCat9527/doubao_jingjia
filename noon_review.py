@@ -18,6 +18,7 @@
 口径纪律：未核实项明说，不编造家数/5日涨幅/成交额/名单；一只股只归一个概念；
          只触及涨停未封板不计涨停；同花顺与东财池口径不同，不混用不相减。
 """
+from common import prior as _prior
 from common import sandbox
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
@@ -273,7 +274,7 @@ def stock_noon_state(rec, px, prior_close):
     lp = limit_pct(rec.get('code'), rec.get('name'))
     up = round(prior_close * (1 + lp / 100), 2)
     dn = round(prior_close * (1 - lp / 100), 2)
-    lbc = int((rec.get('prior_state') or {}).get('连板数') or rec.get('lbc') or 1)
+    lbc = _prior.lianban(rec.get('prior_state')) or int(rec.get('lbc') or 1)
     if near(px['price'], up):
         state = '涨停封板（%d板）' % lbc if lbc > 1 else '涨停'
     elif near(px['price'], dn):

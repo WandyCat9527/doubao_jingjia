@@ -9,6 +9,7 @@
 仓位：一字助攻3只→70%、2只→50%、1只→30%、0只→放弃
 只用竞价时点信息，不用盘中/收盘倒推；未核实项明说不编造。
 """
+from common import prior as _prior
 from common import sandbox
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
@@ -146,8 +147,8 @@ def _judge_core(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, 
         return '未核实', '未核实', True
     if is_one_word:
         return '符合预期', '一字涨停加速（不追）', True
-    lbc = int(prior_state.get('连板数') or 0)
-    broken = bool(prior_state.get('断板'))
+    lbc = _prior.lianban(prior_state)
+    broken = _prior.is_broken(prior_state)
     if broken or ('修复' in expect) or ('弱转强' in expect):
         base, super_line = -5.0, 3.0   # 断板/前弱：低开5点=正常预期，高开3-4点=弱转强
     elif lbc >= 2:
@@ -191,10 +192,10 @@ def judge_stock(open_pct, jump, expect, is_one_word, prior_state, assist_cnt=0, 
     逃逸缺口（学习笔记 04）：昨日一字加速，今日只要不是一字，就是落袋为安信号。
     标注只加风险说明，不改超预期/低于预期的等级，避免影响既有主线放行逻辑。
     """
+    _ps = _prior.as_dict(prior_state)   # 对端 prep 里 prior_state 是字符串，这里统一兜成 dict
     judge, reason, matched = _judge_core(open_pct, jump, expect, is_one_word,
-                                         prior_state or {}, assist_cnt, phase)
-    esc, esc_note = signals.escape_gap((prior_state or {}).get('昨日一字'), is_one_word,
-                                      (prior_state or {}).get('连板数'))
+                                         _ps, assist_cnt, phase)
+    esc, esc_note = signals.escape_gap(_ps.get('昨日一字'), is_one_word, _ps.get('连板数'))
     if esc and judge != '未核实':
         reason = '%s｜%s' % (reason, esc_note)
     return judge, reason, matched
@@ -822,7 +823,7 @@ def analyze_board(g, coll, samples, phase=''):
     stock_results = []
     super_cnt = 0
     super_nomatch = 0
-    stocks_sorted = sorted(g['stocks'], key=lambda s: -s.get('prior_state', {}).get('连板数', 0))
+    stocks_sorted = sorted(g['stocks'], key=lambda s: -_prior.lianban(s.get('prior_state')))
     leader = stocks_sorted[0]['name'] if stocks_sorted else None
     idx_low = sum(1 for v in (coll.get('indices') or {}).values() if (v.get('open_pct') or 0) < 0)
     # 第一遍：判定一字涨停/一字跌停（先算全，供个股预期匹配度与备选排序使用）
@@ -841,7 +842,7 @@ def analyze_board(g, coll, samples, phase=''):
         one_word_map[ths] = is_ow
         one_word_down_map[ths] = is_dw
         if is_ow and s['name'] != leader:
-            prior_lbc = s.get('prior_state', {}).get('连板数', 0) or 0
+            prior_lbc = _prior.lianban(s.get('prior_state'))
             bd = ('%d板' % (prior_lbc + 1)) if prior_lbc > 0 else '首板'
             assist.append((s['name'], bd))
     for s in stocks_sorted:
@@ -857,7 +858,7 @@ def analyze_board(g, coll, samples, phase=''):
         drop, peak, dnote = signals.peak_drop(samples, ths, open_pct)
         is_drop, dlabel = signals.peak_drop_flag(drop)
         judge, reason, matched = judge_stock(open_pct, jump, s.get('expectation', ''), one_word,
-                                             s.get('prior_state', {}), assist_cnt=len(assist), phase=phase)
+                                             _prior.as_dict(s.get('prior_state')), assist_cnt=len(assist), phase=phase)
         if is_drop:
             reason = '%s｜%s：%s' % (reason, dlabel, dnote)
         if judge == '超预期':
@@ -866,7 +867,7 @@ def analyze_board(g, coll, samples, phase=''):
             else:
                 super_nomatch += 1
         price_s = ('%.2f' % price) if price else '—'
-        ps = s.get('prior_state', {})
+        ps = _prior.as_dict(s.get('prior_state'))
         stock_results.append({
             'name': name, 'price': price_s, 'pct': open_pct,
             'judge': judge, 'reason': reason, 'jump': jump,

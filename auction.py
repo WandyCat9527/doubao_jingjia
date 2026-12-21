@@ -16,6 +16,7 @@
 时间约束：集合竞价可操作窗口只有 09:20~09:25 共 5 分钟，
 本模块每个档位的取数预算为 6 秒（超预算即接受已有数据并标记，绝不硬等）。
 """
+from common import prior as _prior
 from common import sandbox
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
@@ -277,7 +278,7 @@ def one_word_assist(ths, stock_name, group, lu_items, sina_open, limit_pct):
     for g_src in [group]:
         for s in g_src.get('stocks', []):
             if s.get('name') == stock_name:
-                prior_lbc = s.get('prior_state', {}).get('连板数', 0) or 0
+                prior_lbc = _prior.lianban(s.get('prior_state'))
     board_desc = ('%d板' % (prior_lbc + 1)) if prior_lbc > 0 else '首板'
     return True, board_desc
 

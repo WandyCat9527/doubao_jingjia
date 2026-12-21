@@ -20,6 +20,7 @@
 用法：
   python3 overnight.py [--date YYYY-MM-DD]
 """
+from common import prior as _prior
 from common import sandbox
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
@@ -242,7 +243,7 @@ def build_watchlist(prep, analysis):
                 role = '一字助攻'
             elif nm in low_names:
                 role = '首板助攻'
-            elif s.get('prior_state', {}).get('断板'):
+            elif _prior.is_broken(s.get('prior_state')):
                 role = '断板/炸板股'
             else:
                 role = '梯队股'
@@ -250,7 +251,7 @@ def build_watchlist(prep, analysis):
                 'name': nm, 'code': s.get('code') or (s.get('thscode') or '').split('.')[0],
                 'ths': s.get('thscode') or ds.to_thscode(s['code']),
                 'sector': sector, 'role': role,
-                'lbc': s.get('prior_state', {}).get('连板数') or 0,
+                'lbc': _prior.lianban(s.get('prior_state')),
             })
     return stocks
 
@@ -784,7 +785,7 @@ def build_report(date_str, prep, analysis, us, anns, news, prep_issue, verdict=N
             ld = a.get('leader') or {}
             ld_name = ld.get('name') or (g['stocks'][0]['name'] if g.get('stocks') else '龙头未核实')
             ld_lbc = ld.get('lbc') or 0
-            broken = [s['name'] for s in g.get('stocks', []) if s.get('prior_state', {}).get('断板')]
+            broken = [s['name'] for s in g.get('stocks', []) if _prior.is_broken(s.get('prior_state'))]
             risk_names = [x.get('name') for x in (a.get('risk') or [])][:4]
             focus = ('竞价重点看：龙头%s（%s板）竞价是否放量换手承接、板块能否出现一字助攻、断板股（%s）承接、跌停股是否修复；一字加速不追。'
                      % (ld_name, ld_lbc if ld_lbc else '?', '、'.join(broken or risk_names) or '如有'))

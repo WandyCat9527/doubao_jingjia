@@ -454,8 +454,17 @@ def em_index_breadth(date_str=None):
 def index_amount(date_str=None):
     """沪深两市成交额（元）。腾讯指数快照 sh000001/sz399001 的成交额字段（东财指数成交额在 push2 上，本机 503）。
 
+    **只对"当天"有效**：腾讯快照给的是"此刻"的累计成交额，不是历史某日全天额。
+    2026-12-21 09:28 实测：回跑 12-18 的报告，这里返回了 12-21 早盘的 107 亿（上证 42＋深证 65），
+    直接把"沪深两市成交约 13466 亿"写成了"约 107 亿"——历史日绝不能用实时快照顶替。
+    所以：date_str 与今天不同 → 直接返回 None，让上层写"未核实"（本机东财 push2 历史额 503，取不到）。
     返回 {'sh','sz','total','source'} 或 None。
     """
+    import datetime as _dt
+    if date_str:
+        _d = str(date_str)[:10]
+        if _d != _dt.date.today().strftime('%Y-%m-%d'):
+            return None
     out = {}
     try:
         raw = _http_get('https://qt.gtimg.cn/q=sh000001,sz399001', retries=2, timeout=10)

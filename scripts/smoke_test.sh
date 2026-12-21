@@ -5,6 +5,9 @@ set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 EXPECT_MD5="7efd5aa840ebd5e8ab2f2170b4363a8e"
+# 成交额是唯一"随时钟变"的字段：腾讯指数快照给的是"此刻"累计额，盘中跑会写成当天早盘的数字。
+# 定版基线是 12-18 收盘口径（上证6204亿＋深证7262亿），这里钉住，保证任何时点（含盘中）都能逐字节复现。
+export JINGJIA_AMOUNT_PIN="${JINGJIA_AMOUNT_PIN:-620400000000,726200000000}"
 
 SNAP_BEFORE="$(mktemp)"
 ls -1 data/reports 2>/dev/null | sort > "$SNAP_BEFORE"

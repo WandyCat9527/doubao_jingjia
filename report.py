@@ -512,7 +512,7 @@ def build_report(date_str, prep, coll, samples, verdict=None):
            '炸板': coll.get('limit_break_total'), '跌停': coll.get('limit_down_total'),
            '结论': first}
     L = []
-    L.append('# %s竞价结论：%s（竞价备选排序样例）' % (date_str, first))
+    L.append('# %s竞价结论：%s（09:25 撮合价口径）' % (date_str, first))
     L.append('')
     L.append('> 方法推演学习，不构成投资建议。')
     L.append('')

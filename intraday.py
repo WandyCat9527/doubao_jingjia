@@ -29,7 +29,6 @@ sandbox.bootstrap()          # 必须第一件事：--dry-run/--test 时全部�
 
 from common import datasource as ds
 from common import forms_live, mailer, model_gate, prior
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREP = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
 REPORTS = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
@@ -169,6 +168,48 @@ def fetch_boards(date_str):
         return []
 
 
+def board_row(b):
+    """板块榜统一字段（2026-12-21 修）：em_boards 两个通道给的键不一样，
+    push2 是 pct/up/down/leader，数据中心回退只有 pct＋领涨股名（leader_inflow），
+    以前这里按 change_pct/up_down/lead_stock 取，两个通道都取空 → 新方向 8 个板块涨幅全 null。"""
+    if not isinstance(b, dict):
+        return {'板块': '未核实', '涨幅': None, '涨跌家数': None, '领涨': '未核实', '成交额': None}
+    up, down = b.get('up'), b.get('down')
+    if up is None and down is None:
+        ud = b.get('up_down') or b.get('znum')
+    else:
+        ud = '%s涨/%s跌' % (up, down)
+    return {'板块': b.get('name') or '未核实',
+            '涨幅': b.get('pct') if b.get('pct') is not None else b.get('change_pct'),
+            '涨跌家数': ud,
+            '领涨': b.get('leader') or b.get('leader_inflow') or b.get('lead_stock') or '未核实',
+            '成交额': b.get('amount')}
+
+
+def concept_summary(date_str, groups, pools):
+    """概念口径证据包（2026-12-21 落地）：涨停池按东财概念标签聚合，名单外涨停补概念。
+
+    脚本只管计数与度量，扩散成片/是否纳入新组/概念权重由大模型判；失败返回空壳，不阻塞报告。
+    """
+    try:
+        import concept_boards as cb
+        items = [{'code': ds.to_market_code(x.get('code') or '')[2:] or (x.get('code') or ''),
+                  'name': x.get('name'), 'lbc': x.get('lbc')}
+                 for x in (pools.get('涨停') or {}).get('items') or []]
+        watch = set()
+        for g in groups:
+            for s in g.get('stocks') or []:
+                c = ds.to_market_code(s.get('code') or s.get('ths') or '')[2:]
+                if c:
+                    watch.add(c)
+        return cb.summary(date_str, items=items, watch=watch,
+                          sectors=[g.get('sector') for g in groups], top=10, top_metrics=0)
+    except Exception as e:
+        print('[概念口径] 失败（不阻塞报告）：%s' % e)
+        return {'口径': '概念（未取到）', '数据源': '失败：%s' % e, '概念聚合': [],
+                '名单外涨停（概念补标）': [], '概念板块度量': {}, '池子': {}}
+
+
 def fetch_minline(code, date_str):
     """分时：东财 trends2 主源，失败降级腾讯分钟线，双失败返回 (None, '未核实')。"""
     try:
@@ -238,6 +279,7 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
     L = []
     now = _now()
     snap = now.strftime('%H:%M')
+    concept_sm = concept_summary(date_str, groups, pools)
     # ---------- 头部
     _stage_cn = {'1030': '10:30 定时', '1400': '14:00 定时'}.get(stage, '手动')
     L.append('# %s月%s日盘中观察（%s，快照 %s）' % (int(date_str[5:7]), int(date_str[8:10]), _stage_cn, snap))
@@ -309,9 +351,8 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
                    '把观察名单各组与竞价新方向按承接强弱编号排序（1、2、3…），每名写一句依据（回封/均价/涨跌家数/成交额），'
                    '最差的那组必须写明"无承接"的原因；只排观察名单和新方向，不扩大到全市场',
                    evidence={'观察名单各组': sec_facts,
-                             '竞价新方向': [{'板块': b.get('name'), '涨幅': b.get('change_pct'),
-                                         '涨跌家数': b.get('up_down') or b.get('znum'),
-                                         '领涨': b.get('lead_stock')} for b in new_boards]}))
+                             '竞价新方向': [board_row(b) for b in new_boards],
+                             '概念聚合（涨停池·概念口径）': concept_sm.get('概念聚合') or '未核实'}))
     L.append('')
 
     # ---------- 一、观察名单逐组
@@ -340,13 +381,22 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
     # ---------- 二、新方向补充
     L.append('## 二、新方向补充（竞价非观察单靠前板块，只扫一眼）')
     L.append('')
+    try:
+        import concept_boards as _cb
+        for _ln in _cb.render_lines(concept_sm, 8):
+            L.append(_ln)
+        L.append('')
+    except Exception as _e:
+        print('[概念口径] 渲染失败（不阻塞）：%s' % _e)
     L.append(g.ask('i9_新方向', '二、新方向补充',
                    '逐个新方向定性：单点脉冲还是扩散成片（依据涨幅、涨跌家数、领涨股、梯队高度）；'
                    '给出是否评估纳入观察名单新组的结论；必须明说"仅补充观察、不下买点"',
-                   evidence=[{'板块': b.get('name'), '涨幅': b.get('change_pct'),
-                              '涨跌家数': b.get('up_down') or b.get('znum'),
-                              '领涨股': b.get('lead_stock'), '成交额': b.get('amount')}
-                             for b in new_boards] or '未核实（板块榜取不到）'))
+                   evidence={'板块榜': [board_row(b) for b in new_boards] or '未核实（板块榜取不到）',
+                             '概念聚合（涨停池·概念口径，一只股可多属、重叠不加总）':
+                                 concept_sm.get('概念聚合') or '未核实',
+                             '观察单外涨停补概念': (concept_sm.get('名单外涨停（概念补标）') or [])[:8],
+                             '概念板块度量': {k: v for k, v in (concept_sm.get('概念板块度量') or {}).items()
+                                          if not str(k).startswith('_')} or '未核实'}))
     L.append('')
 
     # ---------- 三、负反馈源

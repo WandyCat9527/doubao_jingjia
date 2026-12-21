@@ -900,6 +900,29 @@ def main():
     extra['ld_names'] = [x.get('name') for x in (coll.get('ld') or [])]
     extra['first_board'] = {'first': first, 'total': len(lu),
                             'ratio': round(first / len(lu) * 100, 1) if lu else None}
+    # 概念标签口径（2026-12-21 落地）：涨停池按东财概念标签聚合 + 名单外涨停补概念 + 概念板块度量。
+    # 脚本只给计数与度量；扩散成片/是否纳入观察名单新组由第三章大模型判定（行业口径行不变）。
+    try:
+        import concept_boards as cb
+        _watch, _sectors = set(), []
+        # 观察名单＝当日盘前预备文件（引擎的 coll 里不带个股，必须读文件）
+        _pp = os.path.join(PREP_DIR, 'next_auction_prep_%s.json' % date_str)
+        _p = json.load(open(_pp, encoding='utf-8')) if os.path.exists(_pp) else {}
+        for _g in (_p.get('groups') or []):
+            _sectors.append(_g.get('sector'))
+            for _s in (_g.get('stocks') or []):
+                _c = ds.to_market_code(_s.get('code') or _s.get('thscode') or '')[2:]
+                if _c:
+                    _watch.add(_c)
+        _items = [{'code': ds.to_market_code(x.get('code') or '')[2:] or (x.get('code') or ''),
+                   'name': x.get('name'), 'lbc': x.get('lbc')} for x in lu]
+        extra['concept_tags'] = cb.summary(date_str, items=_items, watch=_watch,
+                                           sectors=_sectors, top=12, top_metrics=6)
+        print('  概念标签口径: %s' % '、'.join('%s%d只' % (r['概念'], r['涨停家数'])
+                                          for r in (extra['concept_tags'].get('概念聚合') or [])[:6]))
+    except Exception as e:
+        extra['concept_tags'] = {'ok': False, 'note': str(e)}
+        print('  概念标签口径: 未取到（%s）' % e)
     extra['high_pool'] = sorted([{
         'name': x.get('name'), 'code': str(x.get('code')), 'lbc': x.get('lbc') or 1,
         'hybk': x.get('hybk'), 'seal': x.get('seal_fund'), 'turnover': x.get('turnover'),

@@ -489,6 +489,22 @@ def build_report(date_str, prep, coll, samples, verdict=None):
     for g in prep['groups']:
         boards.append(eval_board_for_report(g, coll, samples, phase))
     boards.sort(key=lambda b: (-len(b['assist']), -b['super_cnt']))
+    # 概念边界核对（2026-12-21 落地）：助攻股与组内成员是否同一个题材概念。
+    # 只核对、不改助攻计数（用户定：竞价只核助攻同板块边界，权重低）。
+    _cb_boundary = {}
+    try:
+        import concept_boards as _cb
+        _assist_map = {}
+        for _b in boards:
+            _assist_map[_b.get('sector')] = [x[0] if isinstance(x, (list, tuple)) else str(x)
+                                             for x in (_b.get('assist') or [])]
+        _cb_boundary = _cb.assist_boundary(prep.get('groups') or [], _assist_map,
+                                           coll.get('date') or date_str)
+        _n_same = sum(v.get('同源') or 0 for v in _cb_boundary.values())
+        _n_diff = sum(v.get('不同源') or 0 for v in _cb_boundary.values())
+        print('[概念边界] 助攻同源 %d 只、不同源 %d 只' % (_n_same, _n_diff))
+    except Exception as _e:
+        print('[概念边界] 核对失败（不阻塞）：%s' % _e)
     checks, buy, total_assist = four_checks(coll, boards, prep, samples)
     # 仓位
     if not buy:
@@ -588,10 +604,17 @@ def build_report(date_str, prep, coll, samples, verdict=None):
             segs.append('%s%s元%s（%s）**%s**' % (
                 r['name'], r['price'], fmt_pct(r['pct']), r['reason'], r['judge']))
         L.append('**%s：%s。** %s。%s' % (bx['title'], assist_desc, '；'.join(segs), '**%s。**' % bx['summary']))
+        _bi = (_cb_boundary or {}).get(bx['title']) or {}
+        if _bi.get('不同源'):
+            _bad = '、'.join('%s（%s）' % (r['name'], '、'.join((r.get('概念') or [])[:3]) or '概念未核实')
+                            for r in _bi['助攻'] if r.get('结论') == '不同源')
+            L.append('   概念边界：**%s** 与组内成员不同概念（组内概念：%s）——助攻仍计数，但不计入主线同源，'
+                     '只当资金beta看。' % (_bad, '、'.join((_bi.get('组内概念') or [])[:5]) or '未核实'))
         L.append('')
     L.append(GATE.ask('a2_核对解读', '昨日观察单核对',
         '逐板块给一句结论：该板块今天是延续、分化还是退，谁最值得跟、谁该放弃',
-        evidence=dict(_ev, 板块=[{'板块': bx['title'], '一字助攻': len(bx['assist']),
+        evidence=dict(_ev, 概念边界核对=_cb_boundary,
+                   板块=[{'板块': bx['title'], '一字助攻': len(bx['assist']),
                                 '脚本小结': bx['summary'],
                                 '个股': [{'name': r['name'], 'pct': r['pct'], 'judge': r['judge'],
                                           '下压': r.get('peak_drop')} for r in bx['stocks']][:10]}

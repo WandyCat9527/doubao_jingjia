@@ -796,6 +796,35 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
     for r in outside:
         L.append('- 观察单外新扩散：%s涨停%d只，龙头%s%d板，5日涨幅未核实，一字助攻0只，只观察，收盘梯队延续再评估。' % (
             b(r['concept']), r['lu_cnt'], (r['leader']['name'] or '未核实'), r['leader']['lbc']))
+    # 概念标签口径（2026-12-21 落地）：上面 rows 是"行业→概念"映射口径，按行业看会漏
+    # （鹿山新材 603051 → 人形机器人），这里补一层个股概念标签聚合，一只股可多属、重叠不加总。
+    concept_ev = {}
+    try:
+        import concept_boards as _cb
+        _items = [{'code': ds.to_market_code(x.get('code') or '')[2:] or (x.get('code') or ''),
+                   'name': x.get('name'), 'lbc': x.get('lbc')} for x in (coll.get('lu') or [])]
+        _watch = set()
+        for _g in (coll['prep'].get('groups') or []):
+            for _s in (_g.get('stocks') or []):
+                _c = ds.to_market_code(_s.get('code') or _s.get('thscode') or '')[2:]
+                if _c:
+                    _watch.add(_c)
+        _sm = _cb.summary(date_str, items=_items, watch=_watch,
+                          sectors=[_g.get('sector') for _g in (coll['prep'].get('groups') or [])],
+                          top=10, top_metrics=0)
+        _top = (_sm.get('概念聚合') or [])[:8]
+        if _top:
+            L.append('- 概念标签口径（东财标签，一只股可多属、重叠不加总）：%s。' % '、'.join(
+                '%s%d只' % (r['概念'], r['涨停家数']) for r in _top))
+            _out = (_sm.get('名单外涨停（概念补标）') or [])[:5]
+            if _out:
+                L.append('- 名单外涨停补概念（行业口径会漏）：%s。' % '；'.join(
+                    '%s→%s' % (r['name'], '、'.join((r.get('concepts') or [])[:3]) or '未核实') for r in _out))
+            concept_ev = {'概念标签口径': _top,
+                          '观察单外补概念': (_sm.get('名单外涨停（概念补标）') or [])[:8],
+                          '口径': _sm.get('口径')}
+    except Exception as _e:
+        print('[概念口径] 午盘聚合失败（不阻塞）：%s' % _e)
     L.append('')
     L.append(GATE.ask('n2_主线梯队解读', '二、主线梯队',
         '上午的梯队进度说明什么：哪条线在加强、哪条在退、龙头卡位是否已定，下午看什么',
@@ -805,7 +834,8 @@ def build_report(coll, rows, prev_emo, auction_head, prev_ana=None, date_str=Non
                                          '一字助攻': (r.get('one_word') or {}).get('tot'),
                                          '5日涨幅': r['pct5'], '主线三条过': r['passed']}
                                         for r in top],
-                  '观察单外': [{'概念': r['concept'], '涨停': r['lu_cnt']} for r in outside]},
+                  '观察单外': [{'概念': r['concept'], '涨停': r['lu_cnt']} for r in outside],
+                  **concept_ev},
         hint='只判进度与卡位，不做全天结论；数据未核实就写未核实'))
     L.append('')
 

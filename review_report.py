@@ -705,9 +705,33 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                 '%s（涨停%d、炸板%d）' % (b(x['industry']), x['up'], x['brk']) for x in wk[:5]))
         L.append('')
 
+    # 概念标签口径（2026-12-21）：行业口径之外补一层个股概念标签，名单外涨停标概念（鹿山案）
+    _ct = extra.get('concept_tags') or {}
+    _cb_ev = {}
+    if _ct and _ct.get('概念聚合'):
+        try:
+            import concept_boards as _cbr
+            for _ln in _cbr.render_lines(_ct, 8):
+                L.append(_ln)
+        except Exception as _e:
+            L.append('概念口径渲染失败：%s' % _e)
+        _cb_ev = {'概念标签口径': (_ct.get('概念聚合') or [])[:10],
+                  '观察单外涨停补概念': (_ct.get('名单外涨停（概念补标）') or [])[:8],
+                  '概念板块度量': {k: v for k, v in (_ct.get('概念板块度量') or {}).items()
+                               if not str(k).startswith('_')}}
+        _rows_ct = _ct.get('概念聚合') or []
+        _big = [r for r in _rows_ct if r['涨停家数'] >= 3 and r['名单内'] == 0][:5]
+        if _big:
+            L.append('概念标签口径下的**观察单外整片**（涨停≥3 且名单内 0 只）：%s——'
+                     '行业口径看不到，是否纳入观察名单新组由第三章判定，脚本不结论。'
+                     % '、'.join('%s%d只' % (r['概念'], r['涨停家数']) for r in _big))
+    else:
+        L.append('概念标签口径：**未核实**（%s）。行业口径与概念口径不可互替，缺就写缺。'
+                 % (_ct.get('note') or '东财概念标签未取到'))
+    L.append('')
     L.append(GATE.ask('ch3_板块强弱', '第三章 板块强弱及资金容量',
         '热门前5谁在加强、谁在退、资金容量能否承接；哪条最可能成为主线、哪条只是主流',
-        evidence=dict(_ev, 前5=[{'概念': a['concept'], '涨停': a['涨停家数'], '梯队天': a['echelon_days'],
+        evidence=dict(_ev, **_cb_ev, 前5=[{'概念': a['concept'], '涨停': a['涨停家数'], '梯队天': a['echelon_days'],
                                '一字助攻': (a['one_word'] or {}).get('total'), '主线三条过': a['passed'],
                                '池内只数': sum(1 for x in (a.get('all_stocks') or [])
                                             if str(x.get('code')) in _pidx),

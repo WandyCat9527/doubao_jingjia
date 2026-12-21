@@ -97,6 +97,7 @@ vi mail_config.json
 ```
 run.sh                 一键入口（close/overnight/watch/noon/newhigh/intraday/... 见 run.sh 头部注释）
 intraday.py            盘中观察（10:30/14:00/手动）：攒证据、15 个判定点、只发本人
+concept_boards.py      概念口径（2026-12-21）：批量查东财概念标签、按池聚合、名单外涨停补标（只给证据）
 config.json            规则配置（无个股名单）
 auction.py             竞价采样、抓终态、板块扫描
 auction_watch.py       竞价守时监控（watch 的调度壳）
@@ -198,6 +199,7 @@ bash run.sh close --dry-run          # 沙箱跑，产物落 data_test/，不发
 - [AGENTS.md](AGENTS.md) — 给其他 AI 客户端的执行约束
 - [docs/定时任务与子任务-20261221.md](docs/定时任务与子任务-20261221.md) — 七条定时 + 两档内嵌子任务 + 备案时机（照这张表配 cron 即可）
 - [docs/盘中观察落地说明-20261221.md](docs/盘中观察落地说明-20261221.md) — 盘中观察口径、形态筛复用、档位隔离、内嵌子任务、归档查错记录
+- [docs/概念口径落地说明-20261221.md](docs/概念口径落地说明-20261221.md) — 概念口径：概念标签聚合、名单外补标、四处接入、取数回退与已知边界
 - [docs/竞价一字口径-0925撮合价-20261220.md](docs/竞价一字口径-0925撮合价-20261220.md) — 一字用 09:25 撮合价判定
 - [docs/INDEX.md](docs/INDEX.md) — 全部设计文档索引（数据源对照表、四任务分工、信号口径、池子规则、归档流程等）
 - [docs/study/README.md](docs/study/README.md) — 龙头战法原始语料（978 篇）+ 8 份研读笔记（第三方原文，仅个人学习）

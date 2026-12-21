@@ -1,18 +1,36 @@
 #!/bin/bash
 # 生成/安装 5 条定时任务
 #   默认只打印将写入的内容（预览），加 --apply 才真正写入，并先备份旧 crontab
-#   用法：bash scripts/install_cron.sh [--apply] [--with-watch]
-#     --with-watch  额外写入 09:18 watch（仅当手机面板上没有同一条时使用，否则会双发竞价邮件）
+#   用法：bash scripts/install_cron.sh [--apply] [--with-watch] [--failover]
+#     --with-watch  额外写入 09:18 watch（本机独立调度时才加）
+#     --failover    只写"兜底"五条（晚 20~25 分钟、当天已有产出就跳过），配合 App 内定时使用
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-APPLY=0; WITH_WATCH=0
+APPLY=0; WITH_WATCH=0; FAILOVER=0
 for a in "$@"; do
   [ "$a" = "--apply" ] && APPLY=1
   [ "$a" = "--with-watch" ] && WITH_WATCH=1
+  [ "$a" = "--failover" ] && FAILOVER=1
 done
 
 TMP=$(mktemp)
+# MODE=direct（默认）：本机就是唯一调度器，到点直接跑
+# MODE=failover     ：App 里的五条定时是主调度，本机只补"没被叫醒"的，晚 20~25 分钟挂
+if [ "$FAILOVER" = "1" ]; then
+cat > "$TMP" <<EOT
+# ==== A股复盘系统（doubao_jingjia）兜底定时（App 定时为主） ====
+# 判定逻辑：当天该任务已有产出就跳过，避免与 App 定时双发
+# 顺序硬约束：15:50 newhigh < 18:05 close
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+45 8 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh overnight >> logs/cron_failover_overnight.log 2>&1
+30 9 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh watch     >> logs/cron_failover_watch.log 2>&1
+55 11 * * 1-5 cd $ROOT && bash scripts/cron_failover.sh noon      >> logs/cron_failover_noon.log 2>&1
+50 15 * * 1-5 cd $ROOT && bash scripts/cron_failover.sh newhigh   >> logs/cron_failover_newhigh.log 2>&1
+5 18 * * 1-5  cd $ROOT && bash scripts/cron_failover.sh close     >> logs/cron_failover_close.log 2>&1
+EOT
+else
 cat > "$TMP" <<EOT
 # ==== A股复盘系统（doubao_jingjia）定时 ====
 # 顺序硬约束：15:33 newhigh < 17:43 close；11:38 noon < 17:43 close
@@ -23,6 +41,7 @@ PATH=/usr/local/bin:/usr/bin:/bin
 33 15 * * 1-5 cd $ROOT && bash run.sh newhigh >> logs/cron_newhigh.log 2>&1
 43 17 * * 1-5 cd $ROOT && bash run.sh close >> logs/cron_close.log 2>&1
 EOT
+fi
 if [ "$WITH_WATCH" = "1" ]; then
   echo "18 9 * * 1-5  cd $ROOT && bash run.sh watch >> logs/cron_watch.log 2>&1" >> "$TMP"
 fi

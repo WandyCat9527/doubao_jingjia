@@ -114,12 +114,19 @@ bash scripts/install_cron.sh --apply    # 备份现有 crontab 后写入
 
 **去重提醒**：`watch` 如果已经配在手机面板的定时任务里，就不要再装进 crontab——两条都跑会**双发竞价邮件**。
 
-### 7. 可选：网盘归档
+### 7. 备案（归档）到网盘
 
-两种方式，任选：
+**先说清楚一件事**：`hidden_files/baidu_archive.py` 的 CLI 上传依赖本机 `rclone` 或 `BaiduPCS-Go`；这台部署机上两者都可能没有，**没有时脚本走"缺工具就跳过"分支，不报错也不上传**——2026-12-21 之前的自动任务就是这样一份都没上去的。所以不要把"脚本没报错"当成"已经归档"。
 
-- **本机工具**（推荐，一条命令搞定）：装 `rclone` 并配好百度网盘 remote，`run.sh close` 末尾会自动调 `hidden_files/baidu_archive.py --zip --upload`；工具不在时自动跳过，不报错。
-- **对话侧工具**：在 AI 客户端里按 `hidden_files/面板提示词-收盘归档.txt` 执行。注意 aka 短链是 302 跳转、百度侧不跟随，必须先用 `python3 hidden_files/baidu_archive.py --resolve-url "<短链>"` 换成签名直链再上传。
+三种通道，按你部署环境选一个（都失败不影响报告与邮件）：
+
+- **本机工具（全自动，推荐）**：装 `BaiduPCS-Go` 并登录，`bash run.sh close` 末尾的 `baidu_archive.py --zip --upload` 就会真的传；rclone 亦可（需自行确认有百度网盘后端）。
+- **对话侧工具（AI 客户端在跑任务时执行）**：本地文件 → 上传取链接 → `python3 hidden_files/baidu_archive.py --resolve-url "<链接>"` 换签名直链（aka 短链是 302，百度侧不跟随）→ 网盘 `file_upload_by_url`。清单由 `python3 scripts/archive_now.py --date <今天> --lean` 给出，每件传完 `--mark <remote>` 回填回执。
+- **纯手工**：`python3 -m hidden_files.baidu_archive --date <今天> --zip` 打一个包，自己拖到网盘 `/jingjia/<M月D日>/`。
+
+目录约定：`/jingjia/<M月D日>/{reports,prep,logs,归档包}/`。回执 `data/prep/archive_receipt_<date>.json` 保证幂等；`--mark-zip` 会读 zip 的 `MANIFEST.json`，**只标记包里真有的文件**（漏收项会继续留在待备案里）。
+
+七个定时任务执行末尾都要做这一步，具体每步见 [docs/定时任务与子任务-20261221.md](docs/定时任务与子任务-20261221.md)。
 
 ---
 
@@ -136,7 +143,9 @@ bash scripts/install_cron.sh --apply    # 备份现有 crontab 后写入
 - [ ] `git status` 干净：没有 `.env`、`mail_config.json`、`*.zip`、`logs/*.log`
 - [ ] `git ls-files | grep -E '\.env$|mail_config\.json$|\.zip$|\.log$'` 无输出
 - [ ] 邮件测试：只发给自己的小测试一次（真实报告先别群发）
-- [ ] crontab `crontab -l` 里 5 条时间与顺序正确，且 `watch` 未与面板重复
+- [ ] `python3 scripts/archive_now.py --date <今天> --lean` 能列出清单（无产物时提示"该任务今日还没有产物"）
+- [ ] `python3 scripts/archive_now.py --date <今天> --mark <remote>` 能写回执，再跑一次该文件不再出现（幂等）
+- [ ] crontab `crontab -l` 里 7 条时间与顺序正确，且 `watch` 未与面板重复；午间/收盘两条要带内嵌子任务（`run.sh noon` 已内置，收盘 `run.sh close` 已内置）
 - [ ] 网盘（若启用）：单文件试传成功，再传一次完整 zip，`file_list` 里 size 与本地一致
 
 ### 三·补 验收通过的输出长什么样（照这个逐字比对，不要"感觉跑通了"）

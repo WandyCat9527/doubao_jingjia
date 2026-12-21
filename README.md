@@ -15,12 +15,21 @@
 | 08:25 | `bash run.sh overnight` | 隔夜消息 | `data/reports/<M月D日>竞价前隔夜消息.md` |
 | 09:18 | `bash run.sh watch` | 竞价全链路（内部自带预热） | 三档采样 → 09:25:15 抓终态 → 竞价结论 md |
 | 10:30 | `bash run.sh intraday 1030` | 盘中观察（第一档） | `data/reports/<date>-intraday-observation-1030-text.md` |
-| 11:38 | `bash run.sh noon` | 午间复盘 | `data/reports/<M月D日>中午复盘.md` + noon 状态 |
+| 11:38 | `bash run.sh noon` | 午间复盘（**内含盘中观察 noon 档**，不发信） | `data/reports/<M月D日>中午复盘.md` + `…-intraday-observation-noon-*` |
 | 14:00 | `bash run.sh intraday 1400` | 盘中观察（第二档） | `data/reports/<date>-intraday-observation-1400-text.md` |
 | 15:33 | `bash run.sh newhigh` | 百日新高池 | `data/new_high_pool.json` + 当日快照 |
-| 17:43 | `bash run.sh close` | 收盘复盘（14 章） | 收盘复盘 md + 次日预备文件 + 网盘归档 |
+| 17:43 | `bash run.sh close` | 收盘复盘（14 章，**内含百日新高检查 + 盘中观察 close 档 + 整包归档**） | 收盘复盘 md + `…-intraday-observation-close-*` + 次日预备 + `归档包/` |
 
 顺序硬约束：**15:33 池子必须早于 17:43 收盘**（第八章只读池子文件，不现算）；**11:38 午间必须早于 17:43**（第十一章拿它对账）。
+
+**两档内嵌子任务**（挂在父任务里按顺序跑，不单独发信，档位靠文件名后缀隔离）：
+
+| 父任务 | 子任务 | 谁引用它 |
+|---|---|---|
+| 11:38 午间 | `intraday --label noon` → 填 `verdict_intraday_<date>_noon.json` | 午间复盘第四章（缺了才回退 10:30 档） |
+| 17:43 收盘 | `intraday --label close`（收盘定格）→ 填 `verdict_intraday_<date>_close.json` | 收盘复盘第十一章（按 10:30 → 14:00 → 收盘 引用） |
+
+**每条任务末尾都有备案步骤**：`python3 scripts/archive_now.py --date <今天> [--lean]` 出清单 → 逐件上传到网盘 `/jingjia/<M月D日>/` → 成功一件 `--mark`；收盘另打整包 `归档包/<M月D日>-数据归档.zip`。回执存 `data/prep/archive_receipt_<date>.json`，幂等不重传。
 
 所有任务共用交易日闸门（`common/close_guard.py`）：
 
@@ -187,6 +196,9 @@ bash run.sh close --dry-run          # 沙箱跑，产物落 data_test/，不发
 
 - [DEPLOY.md](DEPLOY.md) — 部署步骤、AI 一键指令、验收清单、故障排查
 - [AGENTS.md](AGENTS.md) — 给其他 AI 客户端的执行约束
+- [docs/定时任务与子任务-20261221.md](docs/定时任务与子任务-20261221.md) — 七条定时 + 两档内嵌子任务 + 备案时机（照这张表配 cron 即可）
+- [docs/盘中观察落地说明-20261221.md](docs/盘中观察落地说明-20261221.md) — 盘中观察口径、形态筛复用、档位隔离、内嵌子任务、归档查错记录
+- [docs/竞价一字口径-0925撮合价-20261220.md](docs/竞价一字口径-0925撮合价-20261220.md) — 一字用 09:25 撮合价判定
 - [docs/INDEX.md](docs/INDEX.md) — 全部设计文档索引（数据源对照表、四任务分工、信号口径、池子规则、归档流程等）
 - [docs/study/README.md](docs/study/README.md) — 龙头战法原始语料（978 篇）+ 8 份研读笔记（第三方原文，仅个人学习）
 

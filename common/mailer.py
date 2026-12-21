@@ -21,6 +21,22 @@ from email.utils import formataddr
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(HERE, 'mail_config.json')
 
+# 股票名自动加粗总开关（环境变量 JINGJIA_BOLD_STOCKS=0 可关，测试对比用）
+AUTO_BOLD_STOCKS = os.environ.get('JINGJIA_BOLD_STOCKS', '1') != '0'
+
+
+def _stock_names():
+    """延迟导入：避免 mailer 被单测导入时就去读 data/cache。"""
+    try:
+        from common import stock_names
+        return stock_names
+    except Exception:
+        try:
+            import stock_names  # 脚本在仓库根目录直接跑时
+            return stock_names
+        except Exception:
+            return None
+
 
 def load_config():
     """读取邮件配置；缺失字段返回 None。"""
@@ -82,7 +98,11 @@ def md_to_plain(md):
 
 
 def _inline_html(text, bold_terms=None):
-    """单行 Markdown 行内元素 -> HTML（转义、链接、**加粗**、bold_terms 加粗）。"""
+    """单行 Markdown 行内元素 -> HTML（转义、链接、**加粗**、bold_terms 加粗、股票名自动加粗）。
+
+    股票名加粗走 common/stock_names（本地全市场名称缓存，最长匹配），
+    2026-12-21 加：此前只有个别任务传 bold_terms，盘中/竞价/新高池邮件里股票名全是素的。
+    """
     t = html.escape(text)
     # 链接 [文字](url)
     def _a(m):
@@ -91,9 +111,14 @@ def _inline_html(text, bold_terms=None):
     t = re.sub(r'\[([^\]]+)\]\((https?://[^)\s]+)\)', _a, t)
     # **加粗**
     t = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', t)
-    # 额外指定词加粗（只在普通文本节点里，跳过 <a> 和已有 <strong>）
-    if bold_terms:
-        terms = sorted({x for x in bold_terms if x and len(x) >= 2}, key=len, reverse=True)
+    # 股票名自动加粗 + 额外指定词加粗（只在普通文本节点里，跳过 <a> 和已有 <strong>）
+    _sn = _stock_names()
+    names = _sn.name_set() if (AUTO_BOLD_STOCKS and _sn) else set()
+    if names or bold_terms:
+        terms = []
+        if bold_terms:
+            terms = sorted({x for x in bold_terms
+                            if x and len(x) >= 2 and x not in names}, key=len, reverse=True)
         tokens = re.split(r'(<[^>]+>)', t)
         in_a = 0
         in_strong = 0
@@ -113,6 +138,8 @@ def _inline_html(text, bold_terms=None):
                 continue
             if in_a or in_strong:
                 continue
+            if names:
+                tok = _sn.bold_names(tok, names)
             for term in terms:
                 if term in tok:
                     tok = tok.replace(term, '<strong>%s</strong>' % term)

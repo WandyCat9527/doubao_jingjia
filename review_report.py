@@ -939,7 +939,7 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
             '%s%d只' % (k, v) for k, v in sorted(ind_dist.items(), key=lambda kv: -kv[1])[:10]))
         try:
             from new_high_pool import theme_dist as _td
-            _themes = _td(pool_stocks, top=12)
+            _themes = _td(pool_stocks, top=12, as_of=date_str)
         except Exception:
             _themes = []
         if _themes:

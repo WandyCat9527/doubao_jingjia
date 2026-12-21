@@ -369,12 +369,19 @@ def update_pool(date_str, init=False, workers=20, rebuild=False, verbose=True):
 # ---------------- 5. 正文与判据包 ----------------
 
 
-def theme_dist(stocks, top=12):
+THEME_RELEASE = '2026-12-21'
+
+
+def theme_dist(stocks, top=12, as_of=None):
     """题材分布：用清洗后的 concepts_theme（common/concept_filter 统一口径），一只股可多属。
 
     2026-12-21 修：原来取 concepts 全量标签再过 board_rule.is_theme，那份黑名单不含
     趋势股/小盘股/百日新高/HS300_/回购计划，报告里"已剔指数成分/交易机制类标签"与事实不符。
+    口径切换按日期闸门：as_of 早于 THEME_RELEASE 时回退老口径，保 12-18 定版报告逐字节不变。
     """
+    if as_of and str(as_of) < THEME_RELEASE:
+        from common import board_rule as brd
+        return brd.theme_counter([(s.get('concepts') or '').split(',') for s in stocks], top=top)
     cnt = {}
     for s in stocks:
         tags = [t for t in (s.get('concepts_theme') or '').split(',') if t and t != '未核实']
@@ -435,7 +442,7 @@ def render_md(data, kicked=None):
     # 行业分布 + 概念分布（两个字段分开统计，不混用）
     L.append('**行业分布**（东财 EM2016 一级）：%s。' % '、'.join('%s%d只' % (g, len(v)) for g, v in groups[:12]))
     L.append('')
-    top_con = theme_dist(stocks)
+    top_con = theme_dist(stocks, as_of=data.get('updated_date'))
     if top_con:
         L.append('**题材分布**（东财概念板块，剔除指数成分/交易机制类标签，一只股可多属，只列前12）：%s。'
                  % '、'.join('%s%d只' % (k, v) for k, v in top_con))
@@ -504,7 +511,7 @@ def render_email_html(data, kicked=None):
             if s.get('reentered'):
                 name += '<br><b>回池</b>'
             cells += ['<td style="%s">%s</td>' % (tdc, esc(s.get('code'))),
-                      '<td style="%s">%s</td>' % (td, name),
+                      '<td style="%s"><b>%s</b></td>' % (td, name),
                       '<td style="%s">%s</td>' % (td, esc(s.get('concepts'))),
                       '<td style="%s">%s</td>' % (tdc, num(s.get('close'))),
                       '<td style="%s">%s</td>' % (tdc, pctv(s.get('change_pct'))),

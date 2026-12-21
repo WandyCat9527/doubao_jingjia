@@ -18,6 +18,7 @@
 """
 from common import prior as _prior
 from common import sandbox
+from common.volref import limit_pct_for as _limit_pct_for_volref
 
 sandbox.bootstrap()   # 必须是第一件事：带 --dry-run/--test 时把输出全部改到 data_test/
 
@@ -654,14 +655,8 @@ def _seal_split(open_out, auction_lu):
 
 
 def _limit_pct_for(code, name):
-    """按板块/ST 推涨停幅度：ST 5%，创业/科创 20%，北交 30%，其余 10%。"""
-    if name and 'ST' in str(name).upper():
-        return 5
-    if str(code).startswith(('300', '301', '688', '689')):
-        return 20
-    if str(code).startswith(('8', '4', '920')):
-        return 30
-    return 10
+    """按板块/ST 推涨停幅度——实现已上移 `common/volref.limit_pct_for`，竞价与盘中同源，这里只保留调用名。"""
+    return _limit_pct_for_volref(code, name)
 
 
 def _yesterday_pool(date_str):

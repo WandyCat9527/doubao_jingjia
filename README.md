@@ -104,6 +104,8 @@ common/
   signals.py           四条信号
   model_gate.py        判定闸门
   reversal.py          日内反转形态候选
+  volref.py            涨停价/涨跌幅上限/竞价昨量分档（竞价与盘中同源）
+  forms_live.py        三梯队 11 类形态盘中量化筛（复用 volref/is_tianliang/signals/reversal）
   concept_filter.py    概念题材清洗
   auction_picks.py     竞价备选候选（draft，模型定稿）
   close_guard.py       交易日闸门

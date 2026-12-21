@@ -34,6 +34,27 @@ BANDS = (
 )
 
 
+def limit_pct_for(code, name='', given=None):
+    """涨跌幅上限（%）：观察单给了就用给的，缺了按板块推——ST 5%、创业/科创 20%、北交 30%、其余 10%。
+
+    竞价（auction.py）与盘中（common/forms_live.py）共用这一份，改口径只改这里。
+    """
+    try:
+        if given is not None:
+            return float(given)
+    except (TypeError, ValueError):
+        pass
+    nm = str(name or '').upper()
+    if 'ST' in nm:
+        return 5.0
+    c = str(code or '')
+    if c.startswith(('300', '301', '688', '689')):
+        return 20.0
+    if c.startswith(('8', '4', '920')):
+        return 30.0
+    return 10.0
+
+
 def limit_price(prev_close, limit_pct):
     """涨停价 = 前收 ×(1+涨跌幅上限)，四舍五入到分。缺前收返回 None。"""
     try:

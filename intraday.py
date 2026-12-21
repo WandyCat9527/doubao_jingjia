@@ -28,7 +28,7 @@ from common import sandbox
 sandbox.bootstrap()          # 必须第一件事：--dry-run/--test 时全部输出改到 data_test/
 
 from common import datasource as ds
-from common import mailer, model_gate, prior
+from common import forms_live, mailer, model_gate, prior
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREP = sandbox.redirect(os.path.join(HERE, 'data', 'prep'))
@@ -37,12 +37,8 @@ REPORTS = sandbox.redirect(os.path.join(HERE, 'data', 'reports'))
 INDEX_CODES = [('sh000001', '上证指数'), ('sz399001', '深证成指'),
                ('sz399006', '创业板指'), ('sh000688', '科创50')]
 
-# 三梯队 11 类（收盘复盘固定分类，盘中只做筛，不展开）
-FORM_11 = [
-    ('第一梯队', ['天量换手', '凹字板', '空间板威压']),
-    ('第二梯队', ['卡位传承', '地天板', '首阴反包']),
-    ('第三梯队', ['强转弱', '天地板', '一字加速', '日内反转', '平台突破']),
-]
+# 三梯队 11 类：清单在 common/forms_live.py（全仓库唯一一份，收盘/中午/盘中同源）
+FORM_11 = forms_live.FORM_11
 
 
 def _now():
@@ -206,10 +202,38 @@ def minline_summary(bars):
             '现价': price, '均价': avg, '相对均价%': rel}
 
 
+def screen_forms(date_str, groups, quotes, ml_bars, pools, now):
+    """形态筛：逐只算事实 → 11 类四态。日K 用 `ds.sina_kline`（收盘复盘同源），开板口径用东财池，缺数据不判。"""
+    if not groups:
+        return None
+    elapsed = forms_live.elapsed_minutes(now, date_str)
+    pidx = forms_live.pool_index(pools)
+    facts, grp_facts = [], []
+    for grp in groups:
+        rows = []
+        for s in grp['stocks']:
+            code = s.get('code')
+            if not code:
+                continue
+            try:
+                kl = ds.sina_kline(code, datalen=20)
+                kl = kl if isinstance(kl, list) else None
+            except Exception:
+                kl = None
+            pi = pidx.get(str(code))
+            f = forms_live.stock_facts(s, quotes.get(ds.to_market_code(code)), kl,
+                                       ml_bars.get(s['name']), elapsed, today=date_str,
+                                       pool_item=pi)
+            facts.append(f)
+            rows.append(f)
+        grp_facts.append({'sector': grp['sector'], 'top_lbc': grp['top_lbc'], 'stocks': rows})
+    return forms_live.screen(facts, pools, grp_facts)
+
+
 # ---------------------------------------------------------------- 报告
 
 def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
-          pools, boards, ml_map, repairs, au_text):
+          pools, boards, ml_map, repairs, au_text, forms=None):
     g = model_gate.Gate('intraday', date_str)
     L = []
     now = _now()
@@ -348,14 +372,25 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
     # ---------- 四、形态筛
     L.append('## 四、形态筛（三梯队 11 类）')
     L.append('')
-    form_facts = []
-    for tier, names in FORM_11:
-        for nm in names:
-            form_facts.append({'梯队': tier, '形态': nm, '脚本可见事实': '见上方逐组数据（振幅/高低点/封板炸板/分时相对均价）'})
     L.append('> 硬约束：跌停板打开不称**凹字**，只写**承接修复**；平台突破未核前期横盘高点一律写**无**，不做认定。')
     L.append('')
+    if forms:
+        L.append('**脚本命中（口径同中午第三章、收盘形态结账：涨停价 `common/volref.py`、量能 `ds.is_tianliang` 折算、'
+                 '反转硬条件 `common/reversal.py`）**：')
+        L.append('')
+        L.extend(forms_live.render(forms))
+        L.append('')
+        form_facts = {'脚本四态': {k: v['状态'] for k, v in forms['items'].items()},
+                      '命中': {k: v['命中'] for k, v in forms['items'].items() if v['命中']},
+                      '候选': {k: v['候选'] for k, v in forms['items'].items() if v['候选']},
+                      '空间板': forms.get('board')}
+    else:
+        L.append('**脚本命中**：未核实（形态筛未跑，不编造）')
+        L.append('')
+        form_facts = {'未核实': '形态筛未跑'}
     L.append(g.ask('i11_形态', '四、形态筛',
-                   '按三梯队 11 类逐项给三态：确定 / 候选（写明待确认条件）/ 无。只写盘中此刻能确认的，'
+                   '按三梯队 11 类逐项给三态：确定 / 候选（写明待确认条件）/ 无。脚本已给四态与逐只依据，'
+                   '你只做复核与措辞，不许改脚本算出的命中事实；缺数据的写未核实。只写盘中此刻能确认的，'
                    '和中午形态章、收盘结账互引但不在此展开；跌停打开写承接修复、平台突破未核前高写无。',
                    evidence=form_facts,
                    hint='11 类一个都不许漏：天量换手、凹字板、空间板威压、卡位传承、地天板、首阴反包、强转弱、天地板、一字加速、日内反转、平台突破。'))
@@ -464,8 +499,9 @@ def main():
     pools = fetch_pools(date_str)
     boards = fetch_boards(date_str)
 
-    # 分时只取重点：各组龙头 + 修复股（限量，控制耗时）
+    # 分时只取重点：各组龙头 + 梯队股 + 修复股（限量，控制耗时）
     ml_map = {}
+    ml_bars = {}
     targets = []
     for grp in groups:
         for s in grp['stocks']:
@@ -483,9 +519,17 @@ def main():
         if summ:
             summ['来源'] = src
             ml_map[s['name']] = summ
+        if bars:
+            ml_bars[s['name']] = bars
+
+    # 形态筛：脚本算事实（复用 forms_live：涨停价 volref、量能 is_tianliang、反转 reversal 口径）
+    forms = screen_forms(date_str, groups, quotes, ml_bars, pools, now)
+    if forms:
+        _st = forms['items']
+        print('[形态筛] ' + '／'.join('%s=%s' % (k, v['状态']) for k, v in _st.items()))
 
     g, text = build(date_str, args.stage, label, prep, facts, samples, groups, quotes, idx,
-                    pools, boards, ml_map, repairs, au_text)
+                    pools, boards, ml_map, repairs, au_text, forms=forms)
     raw_text = text
     text = g.fill(text)
     jf, mf = g.save_request()

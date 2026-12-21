@@ -30,6 +30,15 @@ if [ -f "$F" ] && [ "$(date -r "$F" +%F)" = "$D" ]; then
   exit 0
 fi
 
+# 顺序硬约束：close 之前百日新高池必须是今天的（第十四章要引用当日新高池）
+if [ "$TASK" = "close" ]; then
+  if [ ! -f data/new_high_pool.json ] || [ "$(date -r data/new_high_pool.json +%F)" != "$D" ]; then
+    echo "[failover $(date '+%F %T')] 百日新高池不是今天的，先补跑池子再收盘"
+    python3 new_high_pool.py --date "$D" --no-email >> logs/cron_failover_newhigh.log 2>&1 || \
+      echo "[failover] 新高池补跑失败，见 logs/cron_failover_newhigh.log；不阻断收盘"
+  fi
+fi
+
 echo "[failover $(date '+%F %T')] $TASK 今天还没有产出（$F 不存在或不是今天的），补跑。"
 case "$TASK" in
   watch) exec bash run.sh watch ;;

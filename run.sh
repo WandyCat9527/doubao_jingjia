@@ -60,6 +60,11 @@ case "$ACTION" in
     echo "[close] $(_date_now) 开始 日期=$_d 附加参数=${_extra[*]:-无}"
     if [ "$_sandbox" = "0" ] && ! _gate "$_d" post; then echo "[close] $(_date_now) 非交易日，跳过"; exit 0; fi
     if ! _baseline_gate "$_d"; then exit 3; fi
+    # 收盘档盘中观察：17:43 取的是收盘定格（分时已走完），只为第十一章多一档"收盘时点的承接/形态"，
+    # 不单独发信；失败不阻断收盘复盘（第十一章会写"未采集"，不补跑）。
+    echo "[close] $(_date_now) 前置盘中观察（档=close，不发信）..."
+    python3 intraday.py --date "$_d" --stage manual --label close --no-email "${_extra[@]}" || \
+      echo "[close] 盘中观察前置失败：收盘复盘照跑，第十一章 close 档会写「未采集」，不补跑"
     python3 review_engine.py --date "$_d" "${_extra[@]}"
     echo "[close] $(_date_now) 引擎完成，出报告"
     python3 review_report.py --date "$_d" "${_extra[@]}"

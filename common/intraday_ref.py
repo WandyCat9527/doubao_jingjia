@@ -69,7 +69,11 @@ def _hh(label):
     m = _re.search(r'(\d{2})(\d{2})$', lb)
     if m:
         return '%s:%s' % (m.group(1), m.group(2))
-    return '午盘' if lb.startswith('noon') else lb
+    if lb.startswith('noon'):
+        return '午盘'
+    if lb.startswith('close'):
+        return '收盘'
+    return lb
 
 
 def snapshot(date_str, label):

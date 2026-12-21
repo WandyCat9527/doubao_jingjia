@@ -1138,7 +1138,7 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
     L.append('## 十一、午间判断验证')
     L.append('')
     # 盘中观察两档快照：只引用、不补跑（缺就写未采集，事后补跑会把结账污染成"早知道"）
-    _intra_lines, _intra_ev = _iref.lines(date_str, ('1030', '1400'), cn='盘中观察')
+    _intra_lines, _intra_ev = _iref.lines(date_str, ('1030', '1400', 'close'), cn='盘中观察')
     for _l in _intra_lines:
         L.append(_l)
     L.append('')

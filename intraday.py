@@ -409,7 +409,10 @@ def build(date_str, stage, label, prep, facts, samples, groups, quotes, idx,
                    '分别判修复成立 / 弱修复 / 修复失败。没有修复股就写"无"',
                    evidence=[dict(r, 盘中=(ml_map.get(r['name']) or {})) for r in repairs] or '无修复股'))
     L.append('')
-    nxt = {'1030': '中午复盘第四章', '1400': '收盘复盘第十一章'}.get(stage, '最近的后续节点（中午或收盘）')
+    nxt = {'1030': '中午复盘第四章', '1400': '收盘复盘第十一章',
+           'noon': '当日午间复盘第四章'}.get(label,
+          '收盘复盘第十一章（本档为收盘定格，喂当日结账与次日名单）' if label == 'close'
+          else '最近的后续节点（中午或收盘）')
     L.append(g.ask('i14_后续重点', '五、与竞价呼应·后续重点',
                    '本版喂给 %s。写下一节点要盯的 2–3 件事（只写盘中可观测的触发条件），并给一字助攻动态：'
                    '新封一字、炸板打开各是谁，用来提前修正次日竞价预期，但不改当日仓位' % nxt,

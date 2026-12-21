@@ -53,3 +53,35 @@ def test_pct_and_yi_helpers():
     assert intraday._pct(None) == '未核实'
     assert intraday._pct(1.234) == '+1.23%'
     assert intraday._yi(8998.69e8).startswith('8998')
+
+
+def test_intraday_ref_skips_before_release():
+    """上线日（2026-12-21）之前一律不插行：12-18 定版报告要逐字节不变。"""
+    from common import intraday_ref as r
+    lines, ev = r.lines('2026-12-18')
+    assert lines == [] and ev == {}
+
+
+def test_intraday_ref_writes_uncollected_after_release():
+    """上线日之后没采集到 → 写「未采集」，不补跑。"""
+    from common import intraday_ref as r
+    lines, _ = r.lines('2099-01-05')
+    assert len(lines) == 1 and '未采集' in lines[0]
+
+
+def test_intraday_ref_reads_snapshot_and_verdict(tmp_path, monkeypatch):
+    """有快照 + 有判定 → 行里带结论文本。"""
+    from common import intraday_ref as r
+    monkeypatch.setattr(r, 'REPORTS', str(tmp_path / 'reports'))
+    monkeypatch.setattr(r, 'PREP', str(tmp_path / 'prep'))
+    import os
+    os.makedirs(str(tmp_path / 'reports'))
+    os.makedirs(str(tmp_path / 'prep'))
+    d = '2026-12-22'
+    open(os.path.join(str(tmp_path / 'reports'), '%s-intraday-observation-1030-text.md' % d), 'w').write('x')
+    import json
+    json.dump({'i2_承接排序': '海南自贸 > 通信设备', 'i12_排序修正': '维持'},
+              open(os.path.join(str(tmp_path / 'prep'), 'verdict_intraday_%s.json' % d), 'w'), ensure_ascii=False)
+    lines, ev = r.lines(d, ('1030',))
+    assert '海南自贸' in lines[0] and '维持' in lines[0]
+    assert ev['1030']['path'].endswith('-1030-text.md')

@@ -27,6 +27,7 @@ import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import datasource as ds
 from common import signals
+from common import intraday_ref as _iref
 from common import model_gate
 from common import ths_cross as cx
 from review_engine import load_config, next_trade_day, prev_trade_day, CONCEPT_MERGE
@@ -1136,6 +1137,11 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
     # ===== 十一、午间判断验证 =====
     L.append('## 十一、午间判断验证')
     L.append('')
+    # 盘中观察两档快照：只引用、不补跑（缺就写未采集，事后补跑会把结账污染成"早知道"）
+    _intra_lines, _intra_ev = _iref.lines(date_str, ('1030', '1400'), cn='盘中观察')
+    for _l in _intra_lines:
+        L.append(_l)
+    L.append('')
     noon = extra.get('noon') or {}
     if not noon.get('ok'):
         L.append('**未核实**：当日中午复盘文件不存在，无法结账（不编造）。')
@@ -1188,6 +1194,7 @@ def build_report(date_str, ana, mv=None, verdict_path=None):
                 t = line.strip().lstrip('-*• ').strip()
                 if 8 < len(t) < 260:
                     _keeps.append(re.sub(r'[*#]', '', t))
+    _ev = dict(_ev, 盘中观察=_intra_ev or '未采集')
     L.append(GATE.ask('ch11_午间验证', '第十一章 午间判断验证',
         '把中午的判断逐条拿收盘结果结账：判对的、判错的、判超前或判滞后的各是哪些，错在哪一条触发条件',
         evidence=dict(_ev,

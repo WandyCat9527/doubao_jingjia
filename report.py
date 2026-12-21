@@ -929,6 +929,20 @@ def main():
     if args.verdict:
         pass  # 闸门在 build_report 内已按默认路径加载，这里保留手工指定入口
     report = build_report(args.date, prep, coll, samples, verdict)
+    # 判定没做完就发的这一版，明确标成"中间版"，避免和稍后的判定版混在一起（2026-12-21 用户反馈：早上收到两封分不清）
+    _cover = {}
+    try:
+        _cover = GATE.summary() or {}
+    except Exception:
+        _cover = {}
+    _pending = int(_cover.get('待判定') or 0)
+    if _pending > 0:
+        _banner = ('> ⚠️ **中间版（未经模型判定）**：判定 %s/%s，还差 %s 点。稍后会出判定版，**以判定版为准**，本版只当取数快照看。\n'
+                   % (_cover.get('已由模型判定'), _cover.get('判定点'), _pending))
+        _lines = report.split('\n')
+        _lines.insert(1, '')
+        _lines.insert(2, _banner)
+        report = '\n'.join(_lines)
     jf, mf = GATE.save_request()
     if jf:
         print('[判定请求单]', mf)
@@ -947,6 +961,9 @@ def main():
                 for st in g.get('stocks', []):
                     terms.append(st.get('name', ''))
             first_line = report.split('\n')[0].replace('# ', '').strip()
+            if _pending > 0:
+                first_line += '（中间版·待判定）'
+
             mailer.send_report_email(first_line or ('%s竞价结论' % args.date), report, bold_terms=terms)
         except Exception as e:
             print('[邮件] 跳过:', e)

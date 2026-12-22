@@ -34,7 +34,7 @@ def _run(tmp, pool, bars_by, snap_rows, target):
     nhp.DATA = tmp
     nhp.POOL_FILE = os.path.join(tmp, 'pool.json')
     nhp.tencent_snapshot = lambda: snap_rows
-    nhp.bars_cached = lambda mcode: bars_by[mcode[2:]]
+    nhp.bars_cached = lambda mcode, target=None: bars_by[mcode[2:]]
     nhp.attach_tags = lambda stocks: stocks
     nhp._guard_date = lambda t: True
     if pool is not None:

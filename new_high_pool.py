@@ -81,15 +81,23 @@ def tencent_snapshot(workers=10):
 
 
 # ---------------- 2. 日K（磁盘缓存，可重建） ----------------
-def bars_cached(mcode):
-    """mcode 形如 sh600519。返回 [{date, open, high, low, close, volume}] 升序。"""
+def bars_cached(mcode, target=None):
+    """mcode 形如 sh600519。返回 [{date, open, high, low, close, volume}] 升序。
+
+    2026-12-22 修：缓存不能只看 ts 新鲜（1.2 天）——昨日盘后落的缓存到次日 15:33 才 24 小时，
+    ts 仍算新鲜，但最后一根K线停在昨天，拿来核今天会全判 no_bar_on_date（漏筛）。
+    现要求：ts 新鲜 **且** 缓存最后一根K线日期 ≥ target（目标日）才复用，否则重取。
+    """
     os.makedirs(KLINE_DIR, exist_ok=True)
     fp = os.path.join(KLINE_DIR, '%s.json' % mcode)
     if os.path.exists(fp):
         try:
             d = json.load(open(fp, encoding='utf-8'))
-            if d.get('ts') and time.time() - d['ts'] < 86400 * 1.2 and d.get('bars'):
-                return d['bars']
+            bars = d.get('bars') or []
+            fresh = bool(d.get('ts')) and time.time() - d['ts'] < 86400 * 1.2
+            covers = (not target) or (bars and str(bars[-1].get('date') or '') >= str(target))
+            if fresh and bars and covers:
+                return bars
         except Exception:
             pass
     # 对照表（2026-12-19）：百日新高判定日K主源＝新浪，**无回退**；取数失败当天漏筛，不拿别源顶替
@@ -259,7 +267,7 @@ def update_pool(date_str, init=False, workers=20, rebuild=False, verbose=True):
 
     def work(r):
         code = r['code'][2:]
-        b = bars_cached(r['code']) if not rebuild else load_bars_only(r['code'])
+        b = bars_cached(r['code'], target) if not rebuild else load_bars_only(r['code'])
         hit, why = check_candidate(r, target, b, lookback)
         bar = None
         if b:
